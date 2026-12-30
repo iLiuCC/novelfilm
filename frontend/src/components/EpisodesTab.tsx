@@ -158,8 +158,15 @@ export const EpisodesTab: React.FC<Props> = ({
         </div>
 
         <div style={{ marginBottom: 10 }}>
-          <label className="label">选择本集改编的原著章节</label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 8 }}>
+            <label className="label" style={{ marginBottom: 0 }}>
+              选择本集改编的原著章节（已选 {pickedChapterIds.length} / 共 {chapters.length} 章）
+            </label>
+            {chapters.length > 10 && (
+              <span className="muted" style={{ fontSize: 11.5 }}>可上下滚动勾选目标章节</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', maxHeight: 132, overflowY: 'auto', padding: 4, background: '#0b0e15', borderRadius: 6, border: '1px solid var(--border)' }}>
             {chapters.map((ch) => {
               const checked = pickedChapterIds.includes(ch.id)
               return (
