@@ -305,11 +305,13 @@ export const NovelTab: React.FC<Props> = ({
   const handleExtractAll = async () => {
     setExtracting(true)
     try {
-      // For huge novels, extract Story Bible from the first 5 chapters by default so LLM context stays crisp
-      const ids = chapters.slice(0, 5).map((c) => c.id)
+      const indexedIds = chapters
+        .filter((c) => c.indexed || (c.summary && c.summary.trim() !== ''))
+        .map((c) => c.id)
+      const ids = indexedIds.length > 0 ? indexedIds : chapters.slice(0, 5).map((c) => c.id)
       await api.extractBible(projectId, ids)
       await onReload()
-      notify(`Story Bible 已基于前 ${ids.length} 章抽取完成`)
+      notify(`Story Bible 已基于 ${ids.length} 个${indexedIds.length > 0 ? '已索引' : '首批'}章节抽取完成`)
       onGoBible()
     } catch (e) {
       notify((e as Error).message, true)

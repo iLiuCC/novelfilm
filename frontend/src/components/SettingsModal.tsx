@@ -9,9 +9,48 @@ interface Props {
   onSaved: (settings: AppSettings) => void
 }
 
+/** 国产常用生图渠道快捷预设 */
+interface ImageChannelPreset {
+  key: string
+  label: string
+  image_adapter: string
+  image_endpoint: string
+  image_model: string
+}
+
+const IMAGE_CHANNEL_PRESETS: ImageChannelPreset[] = [
+  {
+    key: 'siliconflow',
+    label: '硅基流动 FLUX',
+    image_adapter: 'openai_compat',
+    image_endpoint: 'https://api.siliconflow.cn/v1',
+    image_model: 'black-forest-labs/FLUX.1-schnell',
+  },
+  {
+    key: 'zhipu',
+    label: '智谱 CogView-3-Flash',
+    image_adapter: 'openai_compat',
+    image_endpoint: 'https://open.bigmodel.cn/api/paas/v4',
+    image_model: 'cogview-3-flash',
+  },
+  {
+    key: 'supercoding',
+    label: 'SuperCoding 生图',
+    image_adapter: 'openai_compat',
+    image_endpoint: '',
+    image_model: 'gpt-image-2.6',
+  },
+]
+
+/** 判断输入是否为脱敏占位符（含 * 或 • 等掩码符号），此类值不覆盖后端已存密钥 */
+const isMaskedValue = (value: string) => /[*•]/.test(value)
+
 export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
   const [form, setForm] = useState<AppSettings | null>(null)
   const [apiKeyInput, setApiKeyInput] = useState('')
+  const [imageKeyInput, setImageKeyInput] = useState('')
+  const [videoKeyInput, setVideoKeyInput] = useState('')
+  const [ttsKeyInput, setTtsKeyInput] = useState('')
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [fetching, setFetching] = useState(false)
@@ -27,6 +66,9 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
       .then((s) => {
         setForm(s)
         setApiKeyInput('')
+        setImageKeyInput('')
+        setVideoKeyInput('')
+        setTtsKeyInput('')
       })
       .catch((e) => setError(String(e)))
   }, [open])
@@ -48,8 +90,17 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
       'glm-5.3',
       'qwen4-max',
       'gpt-image-2.6',
+      'black-forest-labs/FLUX.1-schnell',
+      'cogview-3-flash',
     ].filter(Boolean)),
   )
+
+  /** 独立媒体 Key：留空或脱敏占位符时返回 undefined，由后端保留原密钥 */
+  const resolveMediaKey = (input: string): string | undefined => {
+    const v = input.trim()
+    if (!v || isMaskedValue(v)) return undefined
+    return v
+  }
 
   const handleSave = async () => {
     setSaving(true)
@@ -59,10 +110,19 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
       const payload: AppSettings = {
         ...form,
         api_key: apiKeyInput.trim() || undefined,
+        media: {
+          ...form.media,
+          image_api_key: resolveMediaKey(imageKeyInput),
+          video_api_key: resolveMediaKey(videoKeyInput),
+          tts_api_key: resolveMediaKey(ttsKeyInput),
+        },
       }
       const saved = await api.updateSettings(payload)
       setForm(saved)
       setApiKeyInput('')
+      setImageKeyInput('')
+      setVideoKeyInput('')
+      setTtsKeyInput('')
       onSaved(saved)
       setStatusMsg('配置已安全保存到本地 data/settings.json')
     } catch (e) {
@@ -102,6 +162,20 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
     } finally {
       setFetching(false)
     }
+  }
+
+  /** 一键填充国产生图渠道预设 */
+  const applyImagePreset = (preset: ImageChannelPreset) => {
+    setForm({
+      ...form,
+      routing: { ...form.routing, image_model: preset.image_model },
+      media: {
+        ...form.media,
+        image_adapter: preset.image_adapter,
+        image_endpoint: preset.image_endpoint,
+      },
+    })
+    setStatusMsg(`已套用「${preset.label}」生图渠道预设，请确认对应 API Key 后保存`)
   }
 
   return (
@@ -235,6 +309,38 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
               />
             </div>
 
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="label">
+                独立生图 API Key（留空复用主 Key）
+                {form.media.image_api_key && (
+                  <span className="badge badge-teal" style={{ marginLeft: 8 }}>已配置</span>
+                )}
+              </label>
+              <input
+                className="input mono"
+                type="password"
+                value={imageKeyInput}
+                onChange={(e) => setImageKeyInput(e.target.value)}
+                placeholder="留空或保持脱敏值则沿用已保存的生图 Key"
+              />
+            </div>
+
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="label">国产常用生图渠道快捷填充</label>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {IMAGE_CHANNEL_PRESETS.map((preset) => (
+                  <button
+                    key={preset.key}
+                    className="btn btn-sm"
+                    onClick={() => applyImagePreset(preset)}
+                    title={`${preset.image_endpoint || '复用主 Base URL'} · ${preset.image_model}`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div>
               <label className="label">图生视频适配器 (Video)</label>
               <select
@@ -260,6 +366,22 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
               />
             </div>
 
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="label">
+                独立视频 API Key（留空复用主 Key）
+                {form.media.video_api_key && (
+                  <span className="badge badge-teal" style={{ marginLeft: 8 }}>已配置</span>
+                )}
+              </label>
+              <input
+                className="input mono"
+                type="password"
+                value={videoKeyInput}
+                onChange={(e) => setVideoKeyInput(e.target.value)}
+                placeholder="留空或保持脱敏值则沿用已保存的视频 Key"
+              />
+            </div>
+
             <div>
               <label className="label">配音适配器 (TTS)</label>
               <select
@@ -269,6 +391,7 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
                   setForm({ ...form, media: { ...form.media, tts_adapter: e.target.value } })
                 }
               >
+                <option value="windows_tts">Windows 本机中文人声配音（免费免 Key，推荐）</option>
                 <option value="mock">本地 WAV 试听音轨（Mock 演示）</option>
                 <option value="openai_compat">OpenAI 兼容 /audio/speech</option>
                 <option value="webhook">外部 TTS Webhook</option>
@@ -288,6 +411,23 @@ export const SettingsModal: React.FC<Props> = ({ open, onClose, onSaved }) => {
                         : { ...form.media, tts_voice: e.target.value },
                   })
                 }
+                placeholder={form.media.tts_adapter === 'windows_tts' ? '如 Huihui / Yaoyao（留空用系统默认中文人声）' : ''}
+              />
+            </div>
+
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="label">
+                独立 TTS API Key（留空复用主 Key）
+                {form.media.tts_api_key && (
+                  <span className="badge badge-teal" style={{ marginLeft: 8 }}>已配置</span>
+                )}
+              </label>
+              <input
+                className="input mono"
+                type="password"
+                value={ttsKeyInput}
+                onChange={(e) => setTtsKeyInput(e.target.value)}
+                placeholder="Windows 本机配音无需 Key；留空或保持脱敏值则沿用已保存的 TTS Key"
               />
             </div>
           </div>
