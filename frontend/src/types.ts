@@ -174,6 +174,16 @@ export interface TimelineEvent {
   chapter_ref?: string
 }
 
+export interface CharacterLook {
+  id: string
+  name: string
+  costume?: string
+  visual_prompt?: string
+  portrait_asset_id?: string
+  portrait_url?: string
+  locked: boolean
+}
+
 export interface CharacterCard {
   id: string
   name: string
@@ -189,7 +199,14 @@ export interface CharacterCard {
   voice_profile?: string
   portrait_asset_id?: string
   portrait_url?: string
+  looks?: CharacterLook[]
   locked: boolean
+}
+
+export interface AssetDiffResult {
+  missing_characters: string[]
+  missing_locations: string[]
+  total_episodes: number
 }
 
 export interface LocationCard {
@@ -298,19 +315,25 @@ export interface Shot {
   duration_sec: number
   visual_desc: string
   character_ids?: string[]
+  character_look_ids?: string[]
   location_id?: string
   dialogue?: string
   voiceover?: string
   audio_sfx?: string
   image_prompt: string
+  end_frame_prompt?: string
   negative_prompt?: string
   video_prompt: string
   selected_asset_id?: string
   selected_image_url?: string
+  end_frame_asset_id?: string
+  end_frame_url?: string
   video_asset_id?: string
   video_url?: string
   audio_asset_id?: string
   audio_url?: string
+  estimated_speech_sec?: number
+  timing_warnings?: string[]
   asset_history?: MediaAsset[]
   status: 'draft' | 'rendering' | 'ready' | 'failed' | string
   updated_at?: string

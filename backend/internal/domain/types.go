@@ -98,8 +98,8 @@ func DefaultSettings(baseURL, apiKey string) AppSettings {
 		Media: MediaAdapterConfig{
 			ImageAdapter: "openai_compat",
 			VideoAdapter: "mock",
-			TTSAdapter:   "mock",
-			TTSVoice:     "alloy",
+			TTSAdapter:   "windows_tts",
+			TTSVoice:     "zh-CN",
 		},
 		UpdatedAt: time.Now().UTC(),
 	}
@@ -260,23 +260,43 @@ type TimelineEvent struct {
 	ChapterRef  string `json:"chapter_ref,omitempty"`
 }
 
-// CharacterCard defines a persistent character profile with visual consistency prompt.
-type CharacterCard struct {
+// CharacterLook represents a specific costume/era/injury look variant of a CharacterCard
+// (e.g. modern business suit vs. Ming dynasty robe vs. battle-damaged armor).
+type CharacterLook struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
-	Aliases         []string `json:"aliases,omitempty"`
-	Role            string `json:"role,omitempty"` // protagonist | antagonist | supporting
-	Age             string `json:"age,omitempty"`
-	Gender          string `json:"gender,omitempty"`
-	Personality     string `json:"personality,omitempty"`
-	Background      string `json:"background,omitempty"`
-	Appearance      string `json:"appearance,omitempty"`
 	Costume         string `json:"costume,omitempty"`
 	VisualPrompt    string `json:"visual_prompt,omitempty"`
-	VoiceProfile    string `json:"voice_profile,omitempty"`
 	PortraitAssetID string `json:"portrait_asset_id,omitempty"`
 	PortraitURL     string `json:"portrait_url,omitempty"`
 	Locked          bool   `json:"locked"`
+}
+
+// CharacterCard defines a persistent character profile with visual consistency prompt and look variants.
+type CharacterCard struct {
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	Aliases         []string        `json:"aliases,omitempty"`
+	Role            string          `json:"role,omitempty"` // protagonist | antagonist | supporting
+	Age             string          `json:"age,omitempty"`
+	Gender          string          `json:"gender,omitempty"`
+	Personality     string          `json:"personality,omitempty"`
+	Background      string          `json:"background,omitempty"`
+	Appearance      string          `json:"appearance,omitempty"`
+	Costume         string          `json:"costume,omitempty"`
+	VisualPrompt    string          `json:"visual_prompt,omitempty"`
+	VoiceProfile    string          `json:"voice_profile,omitempty"`
+	PortraitAssetID string          `json:"portrait_asset_id,omitempty"`
+	PortraitURL     string          `json:"portrait_url,omitempty"`
+	Looks           []CharacterLook `json:"looks,omitempty"`
+	Locked          bool            `json:"locked"`
+}
+
+// AssetDiffResult lists characters and locations appearing in episodes that are missing from StoryBible.
+type AssetDiffResult struct {
+	MissingCharacters []string `json:"missing_characters"`
+	MissingLocations  []string `json:"missing_locations"`
+	TotalEpisodes     int      `json:"total_episodes"`
 }
 
 // LocationCard defines a recurring scene/environment with consistent visual art direction.
@@ -399,22 +419,28 @@ type Shot struct {
 	CameraAngle      string       `json:"camera_angle"`    // 平视 | 仰拍 | 俯拍 | 过肩 | 主观POV
 	CameraMovement   string       `json:"camera_movement"` // 固定 | 推镜 | 拉镜 | 摇镜 | 跟拍 | 环绕
 	DurationSec      float64      `json:"duration_sec"`
-	VisualDesc       string       `json:"visual_desc"`
-	CharacterIDs     []string     `json:"character_ids,omitempty"`
-	LocationID       string       `json:"location_id,omitempty"`
-	Dialogue         string       `json:"dialogue,omitempty"`
-	Voiceover        string       `json:"voiceover,omitempty"`
-	AudioSFX         string       `json:"audio_sfx,omitempty"`
-	ImagePrompt      string       `json:"image_prompt"`
-	NegativePrompt   string       `json:"negative_prompt,omitempty"`
-	VideoPrompt      string       `json:"video_prompt"`
-	SelectedAssetID  string       `json:"selected_asset_id,omitempty"`
-	SelectedImageURL string       `json:"selected_image_url,omitempty"`
-	VideoAssetID     string       `json:"video_asset_id,omitempty"`
-	VideoURL         string       `json:"video_url,omitempty"`
-	AudioAssetID     string       `json:"audio_asset_id,omitempty"`
-	AudioURL         string       `json:"audio_url,omitempty"`
-	AssetHistory     []MediaAsset `json:"asset_history,omitempty"`
+	VisualDesc         string       `json:"visual_desc"`
+	CharacterIDs       []string     `json:"character_ids,omitempty"`
+	CharacterLookIDs   []string     `json:"character_look_ids,omitempty"`
+	LocationID         string       `json:"location_id,omitempty"`
+	Dialogue           string       `json:"dialogue,omitempty"`
+	Voiceover          string       `json:"voiceover,omitempty"`
+	AudioSFX           string       `json:"audio_sfx,omitempty"`
+	ImagePrompt        string       `json:"image_prompt"`
+	EndFramePrompt     string       `json:"end_frame_prompt,omitempty"`
+	NegativePrompt     string       `json:"negative_prompt,omitempty"`
+	VideoPrompt        string       `json:"video_prompt"`
+	SelectedAssetID    string       `json:"selected_asset_id,omitempty"`
+	SelectedImageURL   string       `json:"selected_image_url,omitempty"`
+	EndFrameAssetID    string       `json:"end_frame_asset_id,omitempty"`
+	EndFrameURL        string       `json:"end_frame_url,omitempty"`
+	VideoAssetID       string       `json:"video_asset_id,omitempty"`
+	VideoURL           string       `json:"video_url,omitempty"`
+	AudioAssetID       string       `json:"audio_asset_id,omitempty"`
+	AudioURL           string       `json:"audio_url,omitempty"`
+	EstimatedSpeechSec float64      `json:"estimated_speech_sec,omitempty"`
+	TimingWarnings     []string     `json:"timing_warnings,omitempty"`
+	AssetHistory       []MediaAsset `json:"asset_history,omitempty"`
 	Status           string       `json:"status"` // draft | rendering | ready | failed
 	UpdatedAt        time.Time    `json:"updated_at"`
 }

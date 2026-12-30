@@ -406,8 +406,18 @@ func (q *Queue) bindAssetToTarget(job domain.MediaJob, asset domain.MediaAsset) 
 		}
 		for i := range bible.Characters {
 			if bible.Characters[i].ID == job.TargetID {
-				bible.Characters[i].PortraitAssetID = asset.ID
-				bible.Characters[i].PortraitURL = asset.URL
+				if lookID, ok := job.Params["look_id"].(string); ok && lookID != "" {
+					for li := range bible.Characters[i].Looks {
+						if bible.Characters[i].Looks[li].ID == lookID {
+							bible.Characters[i].Looks[li].PortraitAssetID = asset.ID
+							bible.Characters[i].Looks[li].PortraitURL = asset.URL
+							break
+						}
+					}
+				} else {
+					bible.Characters[i].PortraitAssetID = asset.ID
+					bible.Characters[i].PortraitURL = asset.URL
+				}
 				break
 			}
 		}
@@ -443,8 +453,13 @@ func (q *Queue) bindAssetToTarget(job domain.MediaJob, asset domain.MediaAsset) 
 		shot.AssetHistory = append([]domain.MediaAsset{asset}, shot.AssetHistory...)
 		switch asset.Kind {
 		case domain.MediaKindImage:
-			shot.SelectedAssetID = asset.ID
-			shot.SelectedImageURL = asset.URL
+			if frame, _ := job.Params["frame"].(string); frame == "end" {
+				shot.EndFrameAssetID = asset.ID
+				shot.EndFrameURL = asset.URL
+			} else {
+				shot.SelectedAssetID = asset.ID
+				shot.SelectedImageURL = asset.URL
+			}
 		case domain.MediaKindVideo:
 			shot.VideoAssetID = asset.ID
 			shot.VideoURL = asset.URL
@@ -518,7 +533,12 @@ func (q *Queue) resolveTarget(proj domain.Project, req SubmitJobRequest) (prompt
 			case domain.MediaKindTTS:
 				prompt = firstNonEmptyStr(shot.Dialogue, shot.Voiceover, shot.VisualDesc)
 			default:
-				prompt = firstNonEmptyStr(shot.ImagePrompt, shot.VisualDesc)
+				if frame, _ := req.Params["frame"].(string); frame == "end" {
+					prompt = firstNonEmptyStr(shot.EndFramePrompt, shot.ImagePrompt, shot.VisualDesc)
+					label = fmt.Sprintf("分镜 %s (尾帧)", shot.ShotCode)
+				} else {
+					prompt = firstNonEmptyStr(shot.ImagePrompt, shot.VisualDesc)
+				}
 			}
 		}
 		if negPrompt == "" {

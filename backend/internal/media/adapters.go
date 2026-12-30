@@ -12,6 +12,10 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -57,6 +61,21 @@ func runImageAdapter(ctx context.Context, llmClient *llm.Client, settings domain
 	}
 
 	switch adapter {
+	case "windows_tts":
+		onProgress(40, "正在使用 Windows 中文语音引擎合成真实人声对白...")
+		wav, wErr := synthesizeWindowsTTS(ctx, job.Prompt, settings.Media.TTSVoice)
+		if wErr != nil {
+			// Graceful fallback if SAPI is unavailable in restricted env
+			onProgress(70, fmt.Sprintf("本地语音不可用（%v），自动回退为试听音轨", wErr))
+			wav = generateMockWAV(1.2)
+		}
+		return generatedMedia{
+			Data:     wav,
+			MimeType: "audio/wav",
+			Ext:      ".wav",
+			Model:    "windows-sapi-zh-cn",
+		}, nil
+
 	case "mock":
 		onProgress(35, "正在渲染电影级分镜预览图（本地 Mock 渲染器）")
 		select {
@@ -127,6 +146,21 @@ func runVideoAdapter(ctx context.Context, settings domain.AppSettings, job domai
 	}
 
 	switch adapter {
+	case "windows_tts":
+		onProgress(40, "正在使用 Windows 中文语音引擎合成真实人声对白...")
+		wav, wErr := synthesizeWindowsTTS(ctx, job.Prompt, settings.Media.TTSVoice)
+		if wErr != nil {
+			// Graceful fallback if SAPI is unavailable in restricted env
+			onProgress(70, fmt.Sprintf("本地语音不可用（%v），自动回退为试听音轨", wErr))
+			wav = generateMockWAV(1.2)
+		}
+		return generatedMedia{
+			Data:     wav,
+			MimeType: "audio/wav",
+			Ext:      ".wav",
+			Model:    "windows-sapi-zh-cn",
+		}, nil
+
 	case "mock":
 		onProgress(40, "正在生成动态分镜视频预览卡（本地 Mock 适配器）")
 		select {
@@ -160,6 +194,21 @@ func runTTSAdapter(ctx context.Context, settings domain.AppSettings, job domain.
 	}
 
 	switch adapter {
+	case "windows_tts":
+		onProgress(40, "正在使用 Windows 中文语音引擎合成真实人声对白...")
+		wav, wErr := synthesizeWindowsTTS(ctx, job.Prompt, settings.Media.TTSVoice)
+		if wErr != nil {
+			// Graceful fallback if SAPI is unavailable in restricted env
+			onProgress(70, fmt.Sprintf("本地语音不可用（%v），自动回退为试听音轨", wErr))
+			wav = generateMockWAV(1.2)
+		}
+		return generatedMedia{
+			Data:     wav,
+			MimeType: "audio/wav",
+			Ext:      ".wav",
+			Model:    "windows-sapi-zh-cn",
+		}, nil
+
 	case "mock":
 		onProgress(50, "正在合成试听配音音轨（本地 Mock WAV）")
 		select {
@@ -451,6 +500,60 @@ func generateMockWAV(durationSec float64) []byte {
 		_ = binary.Write(buf, binary.LittleEndian, int16(sample*32767))
 	}
 	return buf.Bytes()
+}
+
+// synthesizeWindowsTTS uses Windows built-in System.Speech (Microsoft Huihui zh-CN) to generate
+// real spoken Chinese WAV audio with zero external dependencies or API keys.
+func synthesizeWindowsTTS(ctx context.Context, text, voiceHint string) ([]byte, error) {
+	if runtime.GOOS != "windows" {
+		return nil, fmt.Errorf("windows_tts is only supported on Windows")
+	}
+	clean := strings.TrimSpace(text)
+	if clean == "" {
+		clean = "暂无台词"
+	}
+	tmpDir := os.TempDir()
+	outPath := filepath.Join(tmpDir, fmt.Sprintf("novelfilm_tts_%d.wav", time.Now().UnixNano()))
+	defer os.Remove(outPath)
+
+	textB64 := base64.StdEncoding.EncodeToString([]byte(clean))
+	voiceB64 := base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(voiceHint)))
+	outB64 := base64.StdEncoding.EncodeToString([]byte(outPath))
+
+	script := fmt.Sprintf(`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$hint = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s'))
+$voices = $synth.GetInstalledVoices()
+$picked = $null
+if ($hint) {
+  $picked = $voices | Where-Object { $_.VoiceInfo.Name -like "*$hint*" -or $_.VoiceInfo.Culture.Name -like "*$hint*" } | Select-Object -First 1
+}
+if (-not $picked) {
+  $picked = $voices | Where-Object { $_.VoiceInfo.Culture.Name -like "zh*" } | Select-Object -First 1
+}
+if ($picked) { $synth.SelectVoice($picked.VoiceInfo.Name) }
+$synth.Rate = 0
+$outFile = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s'))
+$txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s'))
+$synth.SetOutputToWaveFile($outFile)
+$synth.Speak($txt)
+$synth.Dispose()
+`, voiceB64, outB64, textB64)
+
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("powershell tts: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) < 64 {
+		return nil, fmt.Errorf("empty wav output")
+	}
+	return data, nil
 }
 
 func extFromMime(mime, fallback string) string {

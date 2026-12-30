@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  AssetDiffResult,
   Chapter,
   Episode,
   MediaJob,
@@ -163,6 +164,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ chapter_ids: chapterIds || [] }),
     }),
+  getBibleDiff: (pid: string) => req<AssetDiffResult>(`/api/projects/${pid}/bible/diff`),
+  uploadBibleAsset: async (
+    pid: string,
+    targetType: 'character' | 'location',
+    targetId: string,
+    file: File,
+    lookId?: string,
+  ): Promise<{ url: string; bible: StoryBible }> => {
+    const fd = new FormData()
+    fd.append('target_type', targetType)
+    fd.append('target_id', targetId)
+    if (lookId) fd.append('look_id', lookId)
+    fd.append('file', file)
+    const res = await fetch(`/api/projects/${pid}/bible/upload`, { method: 'POST', body: fd })
+    if (!res.ok) throw new Error(await res.text())
+    return res.json()
+  },
 
   // Episodes
   listEpisodes: async (pid: string) =>
@@ -204,16 +222,43 @@ export const api = {
     epId: string,
     shotCountHint = 8,
     extraInstruction = '',
+    byScene = false,
+    shotsPerScene = 5,
   ) =>
     (
       await req<{ shots: Shot[] }>(`/api/projects/${pid}/episodes/${epId}/shots/generate`, {
         method: 'POST',
         body: JSON.stringify({
           shot_count_hint: shotCountHint,
+          by_scene: byScene,
+          shots_per_scene: shotsPerScene,
           extra_instruction: extraInstruction,
         }),
       })
     ).shots || [],
+  splitShot: async (pid: string, shotId: string, parts = 2, instruction = '') =>
+    (
+      await req<{ shots: Shot[] }>(`/api/projects/${pid}/shots/${shotId}/split`, {
+        method: 'POST',
+        body: JSON.stringify({ parts, instruction }),
+      })
+    ).shots || [],
+  uploadShotAsset: async (
+    pid: string,
+    shotId: string,
+    file: File,
+    slot: 'image' | 'end_frame' | 'video' | 'audio' = 'image',
+  ): Promise<Shot> => {
+    const fd = new FormData()
+    fd.append('slot', slot)
+    fd.append('file', file)
+    const res = await fetch(`/api/projects/${pid}/shots/${shotId}/upload`, {
+      method: 'POST',
+      body: fd,
+    })
+    if (!res.ok) throw new Error(await res.text())
+    return res.json()
+  },
   createShot: (pid: string, epId: string, shot: Partial<Shot>) =>
     req<Shot>(`/api/projects/${pid}/episodes/${epId}/shots`, {
       method: 'POST',
@@ -244,6 +289,7 @@ export const api = {
       adapter?: string
       prompt?: string
       negative_prompt?: string
+      params?: Record<string, unknown>
     },
   ) =>
     req<MediaJob>(`/api/projects/${pid}/jobs`, {

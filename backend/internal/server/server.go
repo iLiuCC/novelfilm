@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -116,6 +117,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/projects/{id}/bible", s.handleGetBible)
 	s.mux.HandleFunc("PUT /api/projects/{id}/bible", s.handleUpdateBible)
 	s.mux.HandleFunc("POST /api/projects/{id}/bible/extract", s.handleExtractBible)
+	s.mux.HandleFunc("GET /api/projects/{id}/bible/diff", s.handleBibleDiff)
+	s.mux.HandleFunc("POST /api/projects/{id}/bible/upload", s.handleUploadBibleAsset)
 
 	// Episodes
 	s.mux.HandleFunc("GET /api/projects/{id}/episodes", s.handleListEpisodes)
@@ -133,6 +136,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/projects/{id}/shots/{shotId}", s.handleUpdateShot)
 	s.mux.HandleFunc("DELETE /api/projects/{id}/shots/{shotId}", s.handleDeleteShot)
 	s.mux.HandleFunc("POST /api/projects/{id}/shots/{shotId}/reroll", s.handleRerollShot)
+	s.mux.HandleFunc("POST /api/projects/{id}/shots/{shotId}/split", s.handleSplitShot)
+	s.mux.HandleFunc("POST /api/projects/{id}/shots/{shotId}/upload", s.handleUploadShotAsset)
 
 	// Async Media Queue & Events
 	s.mux.HandleFunc("GET /api/projects/{id}/jobs", s.handleListJobs)
@@ -562,6 +567,87 @@ func (s *Server) handleExtractBible(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bible)
 }
 
+func (s *Server) handleBibleDiff(w http.ResponseWriter, r *http.Request) {
+	diff, err := s.pipe.ComputeAssetDiff(r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, diff)
+}
+
+func (s *Server) handleUploadBibleAsset(w http.ResponseWriter, r *http.Request) {
+	pid := r.PathValue("id")
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+		return
+	}
+	targetType := strings.TrimSpace(r.FormValue("target_type")) // character | location
+	targetID := strings.TrimSpace(r.FormValue("target_id"))
+	lookID := strings.TrimSpace(r.FormValue("look_id"))
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing file field")
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 64<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	if ext == "" {
+		ext = ".png"
+	}
+	assetID := store.NewID("upl")
+	fileName := fmt.Sprintf("bible_%s%s", assetID, ext)
+	_, publicURL, err := s.store.SaveMediaFile(pid, fileName, data)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	bible, err := s.store.GetBible(pid)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	switch targetType {
+	case "character":
+		for i := range bible.Characters {
+			if bible.Characters[i].ID == targetID {
+				if lookID != "" {
+					for li := range bible.Characters[i].Looks {
+						if bible.Characters[i].Looks[li].ID == lookID {
+							bible.Characters[i].Looks[li].PortraitAssetID = assetID
+							bible.Characters[i].Looks[li].PortraitURL = publicURL
+							break
+						}
+					}
+				} else {
+					bible.Characters[i].PortraitAssetID = assetID
+					bible.Characters[i].PortraitURL = publicURL
+				}
+				break
+			}
+		}
+	case "location":
+		for i := range bible.Locations {
+			if bible.Locations[i].ID == targetID {
+				bible.Locations[i].ReferenceAssetID = assetID
+				bible.Locations[i].ReferenceURL = publicURL
+				break
+			}
+		}
+	}
+	saved, err := s.store.SaveBible(pid, bible)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": publicURL, "bible": saved})
+}
+
 /* ==================== Episodes ==================== */
 
 func (s *Server) handleListEpisodes(w http.ResponseWriter, r *http.Request) {
@@ -665,6 +751,7 @@ func (s *Server) handleListShots(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	list = pipeline.AnnotateShotTimings(list)
 	writeJSON(w, http.StatusOK, map[string]any{"shots": list})
 }
 
@@ -696,15 +783,134 @@ func (s *Server) handleCreateShot(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGenerateStoryboard(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ShotCountHint    int    `json:"shot_count_hint"`
+		ByScene          bool   `json:"by_scene"`
+		ShotsPerScene    int    `json:"shots_per_scene"`
 		ExtraInstruction string `json:"extra_instruction"`
 	}
 	_ = decodeJSON(r, &req)
-	shots, err := s.pipe.GenerateStoryboard(r.Context(), r.PathValue("id"), r.PathValue("epId"), req.ShotCountHint, req.ExtraInstruction)
+	var (
+		shots []domain.Shot
+		err   error
+	)
+	if req.ByScene {
+		shots, err = s.pipe.GenerateStoryboardByScenes(r.Context(), r.PathValue("id"), r.PathValue("epId"), req.ShotsPerScene, req.ExtraInstruction)
+	} else {
+		shots, err = s.pipe.GenerateStoryboard(r.Context(), r.PathValue("id"), r.PathValue("epId"), req.ShotCountHint, req.ExtraInstruction)
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	shots = pipeline.AnnotateShotTimings(shots)
+	writeJSON(w, http.StatusOK, map[string]any{"shots": shots})
+}
+
+func (s *Server) handleSplitShot(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Parts       int    `json:"parts"`
+		Instruction string `json:"instruction"`
+	}
+	_ = decodeJSON(r, &req)
+	shots, err := s.pipe.SplitShot(r.Context(), r.PathValue("id"), r.PathValue("shotId"), req.Parts, req.Instruction)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"shots": shots})
+}
+
+func (s *Server) handleUploadShotAsset(w http.ResponseWriter, r *http.Request) {
+	pid := r.PathValue("id")
+	shotID := r.PathValue("shotId")
+	if err := r.ParseMultipartForm(128 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+		return
+	}
+	slot := strings.TrimSpace(r.FormValue("slot")) // image | end_frame | video | audio
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing file field")
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 128<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	if ext == "" {
+		ext = ".png"
+	}
+	if slot == "" {
+		switch ext {
+		case ".mp4", ".webm", ".mov":
+			slot = "video"
+		case ".mp3", ".wav", ".ogg", ".m4a":
+			slot = "audio"
+		default:
+			slot = "image"
+		}
+	}
+
+	assetID := store.NewID("upl")
+	fileName := fmt.Sprintf("shot_%s_%s%s", slot, assetID, ext)
+	_, publicURL, err := s.store.SaveMediaFile(pid, fileName, data)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	shot, err := s.store.GetShot(pid, shotID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	kind := domain.MediaKindImage
+	if slot == "video" {
+		kind = domain.MediaKindVideo
+	} else if slot == "audio" {
+		kind = domain.MediaKindTTS
+	}
+	ct := mime.TypeByExtension(ext)
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	asset := domain.MediaAsset{
+		ID:        assetID,
+		ProjectID: pid,
+		Kind:      kind,
+		Adapter:   "local_upload",
+		MimeType:  ct,
+		FileName:  fileName,
+		URL:       publicURL,
+		Size:      int64(len(data)),
+		CreatedAt: time.Now().UTC(),
+	}
+	shot.AssetHistory = append([]domain.MediaAsset{asset}, shot.AssetHistory...)
+	switch slot {
+	case "end_frame":
+		shot.EndFrameAssetID = assetID
+		shot.EndFrameURL = publicURL
+	case "video":
+		shot.VideoAssetID = assetID
+		shot.VideoURL = publicURL
+	case "audio":
+		shot.AudioAssetID = assetID
+		shot.AudioURL = publicURL
+	default:
+		shot.SelectedAssetID = assetID
+		shot.SelectedImageURL = publicURL
+	}
+	shot.Status = "ready"
+	shot.UpdatedAt = time.Now().UTC()
+	saved, err := s.store.UpsertShot(pid, shot)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	saved.EstimatedSpeechSec, saved.TimingWarnings = pipeline.AnalyzeShotTiming(saved)
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleUpdateShot(w http.ResponseWriter, r *http.Request) {
