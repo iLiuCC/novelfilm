@@ -88,10 +88,10 @@ func DefaultSettings(baseURL, apiKey string) AppSettings {
 			"gpt-image-2.6",
 		},
 		Routing: ModelRouting{
-			BibleModel:      "kimi-k3.1-pro",
-			ScriptModel:     "glm-5.3-flash",
+			BibleModel:      "deepseek-v4.1-flash",
+			ScriptModel:     "deepseek-v4.1-flash",
 			StoryboardModel: "deepseek-v4.1-flash",
-			ReviewModel:     "kimi-k3.1-pro",
+			ReviewModel:     "deepseek-v4.1-flash",
 			FastModel:       "deepseek-v4.1-flash",
 			ImageModel:      "gpt-image-2.6",
 		},
