@@ -89,8 +89,8 @@ func DefaultSettings(baseURL, apiKey string) AppSettings {
 		},
 		Routing: ModelRouting{
 			BibleModel:      "kimi-k3.1-pro",
-			ScriptModel:     "qwen4-max",
-			StoryboardModel: "glm-5.3",
+			ScriptModel:     "glm-5.3-flash",
+			StoryboardModel: "deepseek-v4.1-flash",
 			ReviewModel:     "kimi-k3.1-pro",
 			FastModel:       "deepseek-v4.1-flash",
 			ImageModel:      "gpt-image-2.6",
