@@ -1,13 +1,26 @@
 import React, { useMemo, useRef, useState } from 'react'
-import { BookOpen, FileUp, Search, Sparkles, Trash2, Save, Wand2 } from 'lucide-react'
+import {
+  BookOpen,
+  FileUp,
+  Search,
+  Sparkles,
+  Trash2,
+  Save,
+  Wand2,
+  Layers,
+  ArrowRight,
+  Loader2,
+} from 'lucide-react'
 import { api } from '../api'
-import type { Chapter } from '../types'
+import type { Chapter, StageBlock } from '../types'
 
 interface Props {
   projectId: string
   chapters: Chapter[]
+  stages: StageBlock[]
   onReload: () => Promise<void>
   onGoBible: () => void
+  onGoArcs: () => void
   notify: (msg: string, isErr?: boolean) => void
 }
 
@@ -60,7 +73,38 @@ function decodeNovelBuffer(
   }
 }
 
-export const NovelTab: React.FC<Props> = ({ projectId, chapters, onReload, onGoBible, notify }) => {
+/** 紧凑展示一组 L1 事件卡字段（空数组不渲染） */
+const L1Field: React.FC<{ label: string; items?: string[]; badgeClass: string }> = ({
+  label,
+  items,
+  badgeClass,
+}) => {
+  if (!items || items.length === 0) return null
+  return (
+    <div style={{ marginBottom: 6 }}>
+      <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4 }}>
+        {label}
+      </div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {items.map((it, i) => (
+          <span key={i} className={`badge ${badgeClass}`}>
+            {it}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export const NovelTab: React.FC<Props> = ({
+  projectId,
+  chapters,
+  stages,
+  onReload,
+  onGoBible,
+  onGoArcs,
+  notify,
+}) => {
   const [rawText, setRawText] = useState('')
   const uploadedBufRef = useRef<ArrayBuffer | null>(null)
   const uploadedFullTextRef = useRef<string>('')
@@ -85,9 +129,25 @@ export const NovelTab: React.FC<Props> = ({ projectId, chapters, onReload, onGoB
   const [saving, setSaving] = useState(false)
   const [extracting, setExtracting] = useState(false)
 
+  // L1/L2 金字塔索引控制条状态
+  const [startIdx, setStartIdx] = useState<number>(1)
+  const [endIdx, setEndIdx] = useState<number>(0) // 0 = 自动取最后一章
+  const [onlyUnindexed, setOnlyUnindexed] = useState(true)
+  const [indexing, setIndexing] = useState(false)
+  const [buildingStages, setBuildingStages] = useState(false)
+
+  // 按需懒加载正文
+  const [loadingContent, setLoadingContent] = useState(false)
+
   const selected = chapters.find((c) => c.id === selectedId) || chapters[0] || null
   const [editTitle, setEditTitle] = useState('')
   const [editContent, setEditContent] = useState('')
+
+  const lastChapterIdx = useMemo(
+    () => chapters.reduce((max, c) => Math.max(max, c.index), 0),
+    [chapters],
+  )
+  const indexedCount = useMemo(() => chapters.filter((c) => c.indexed).length, [chapters])
 
   React.useEffect(() => {
     if (selected) {
@@ -96,6 +156,30 @@ export const NovelTab: React.FC<Props> = ({ projectId, chapters, onReload, onGoB
       setEditContent(selected.content)
     }
   }, [selected?.id])
+
+  // 懒加载：listChapters 默认 meta_only=1，正文为空时按需拉取完整正文
+  React.useEffect(() => {
+    if (!selected) return
+    if (selected.content && selected.content.length > 0) return
+    let cancelled = false
+    setLoadingContent(true)
+    api
+      .getChapter(projectId, selected.id)
+      .then((full) => {
+        if (cancelled) return
+        setEditContent(full.content || '')
+      })
+      .catch((e) => {
+        if (cancelled) return
+        notify((e as Error).message, true)
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingContent(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, selected?.id])
 
   const filteredChapters = useMemo(() => {
     const q = chapterQuery.trim().toLowerCase()
@@ -234,6 +318,43 @@ export const NovelTab: React.FC<Props> = ({ projectId, chapters, onReload, onGoB
     }
   }
 
+  // L1：批量构建章节事件卡（支持断点续跑）
+  const handleBatchIndex = async () => {
+    const safeStart = Math.max(1, Math.min(startIdx || 1, lastChapterIdx || 1))
+    const safeEnd = Math.max(safeStart, Math.min(endIdx || lastChapterIdx || safeStart, lastChapterIdx || safeStart))
+    setIndexing(true)
+    try {
+      const res = await api.batchIndexChapters(projectId, {
+        start_index: safeStart,
+        end_index: safeEnd,
+        only_unindexed: onlyUnindexed,
+      })
+      await onReload()
+      notify(
+        `L1 索引完成：目标 ${res.total_targeted} 章，新建 ${res.indexed_now} 章，跳过 ${res.skipped} 章，失败 ${res.failed} 章`,
+        res.failed > 0,
+      )
+    } catch (e) {
+      notify((e as Error).message, true)
+    } finally {
+      setIndexing(false)
+    }
+  }
+
+  // L2：聚合阶段鸟瞰卡
+  const handleBuildStages = async () => {
+    setBuildingStages(true)
+    try {
+      const list = await api.buildStages(projectId)
+      await onReload()
+      notify(`L2 阶段鸟瞰卡已聚合，共 ${list.length} 个阶段`)
+    } catch (e) {
+      notify((e as Error).message, true)
+    } finally {
+      setBuildingStages(false)
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="card">
@@ -353,131 +474,297 @@ export const NovelTab: React.FC<Props> = ({ projectId, chapters, onReload, onGoB
           尚未导入小说章节。你可以在上方粘贴正文、上传 TXT/MD 文件，或在左侧边栏点击「一键体验示例小说」。
         </div>
       ) : (
-        <div className="split-pane">
-          <div className="card" style={{ padding: 12 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 8 }}>
-              已导入章节（共 {chapters.length} 章）
-            </div>
-            <div style={{ position: 'relative', marginBottom: 8 }}>
-              <Search
-                size={13}
-                style={{ position: 'absolute', left: 9, top: 10, color: 'var(--text-dim)' }}
-              />
-              <input
-                className="input"
-                style={{ paddingLeft: 28, fontSize: 12 }}
-                value={chapterQuery}
-                onChange={(e) => {
-                  setChapterQuery(e.target.value)
-                  setChapterPage(1)
-                }}
-                placeholder="搜索章节标题或编号..."
-              />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 480, overflowY: 'auto' }}>
-              {pagedChapters.map((ch) => (
-                <div
-                  key={ch.id}
-                  onClick={() => setSelectedId(ch.id)}
-                  className={`project-item ${selected?.id === ch.id ? 'active' : ''}`}
-                >
-                  <div className="project-item-title">
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {ch.title}
-                    </span>
-                    <span className="badge mono">{ch.word_count}字</span>
-                  </div>
-                  {ch.summary && (
-                    <div className="project-item-meta" style={{ marginTop: 6, color: '#cbd5e1', lineHeight: 1.45 }}>
-                      {ch.summary}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-            {totalPages > 1 && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, fontSize: 12 }}>
-                <button
-                  className="btn btn-sm"
-                  disabled={safePage <= 1}
-                  onClick={() => setChapterPage((p) => Math.max(1, p - 1))}
-                >
-                  上一页
-                </button>
-                <span className="muted mono">
-                  {safePage} / {totalPages}
+        <>
+          {/* 四层金字塔 L1/L2 索引控制条 */}
+          <div className="card">
+            <div className="section-header">
+              <div className="section-title">
+                <Layers size={17} color="#14b8a6" />
+                四层金字塔索引 · L1 章节事件卡 / L2 阶段鸟瞰卡
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span className="badge badge-teal">
+                  已索引 {indexedCount} / {chapters.length} 章
                 </span>
-                <button
-                  className="btn btn-sm"
-                  disabled={safePage >= totalPages}
-                  onClick={() => setChapterPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  下一页
+                <span className="badge badge-purple">L2 阶段 {stages.length} 个</span>
+                <button className="btn btn-teal btn-sm" onClick={onGoArcs}>
+                  <ArrowRight size={14} /> 下一步：第 2 步大章节大纲
                 </button>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                flexWrap: 'wrap',
+                fontSize: 12.5,
+                color: 'var(--text-muted)',
+              }}
+            >
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                起始章号
+                <input
+                  className="input mono"
+                  type="number"
+                  min={1}
+                  max={lastChapterIdx || 1}
+                  style={{ width: 84, padding: '4px 8px' }}
+                  value={startIdx}
+                  onChange={(e) => setStartIdx(Number(e.target.value) || 1)}
+                />
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                结束章号
+                <input
+                  className="input mono"
+                  type="number"
+                  min={1}
+                  max={lastChapterIdx || 1}
+                  style={{ width: 84, padding: '4px 8px' }}
+                  value={endIdx || lastChapterIdx}
+                  onChange={(e) => setEndIdx(Number(e.target.value) || 0)}
+                />
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={onlyUnindexed}
+                  onChange={(e) => setOnlyUnindexed(e.target.checked)}
+                />
+                仅索引未建卡章节（断点续跑）
+              </label>
+              <button className="btn btn-primary btn-sm" onClick={handleBatchIndex} disabled={indexing}>
+                {indexing ? <Loader2 size={14} /> : <Sparkles size={14} />}
+                {indexing ? 'L1 事件卡构建中...' : '批量构建 L1 章节事件卡'}
+              </button>
+              <button className="btn btn-teal btn-sm" onClick={handleBuildStages} disabled={buildingStages}>
+                {buildingStages ? <Loader2 size={14} /> : <Layers size={14} />}
+                {buildingStages ? 'L2 聚合中...' : '聚合 L2 阶段鸟瞰卡'}
+              </button>
+            </div>
+          </div>
+
+          {/* L2 阶段鸟瞰卡横排网格 */}
+          {stages.length > 0 && (
+            <div className="card">
+              <div className="section-header">
+                <div className="section-title">
+                  <Layers size={16} color="#a855f7" />
+                  L2 阶段鸟瞰卡（共 {stages.length} 个阶段）
+                </div>
+              </div>
+              <div className="grid-3">
+                {stages.map((st) => (
+                  <div key={st.id} className="card-elevated" style={{ padding: 12 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        marginBottom: 6,
+                      }}
+                    >
+                      <strong style={{ fontSize: 13.5 }}>{st.title}</strong>
+                      <span className="badge badge-purple mono">
+                        第{st.start_chapter_idx}~{st.end_chapter_idx}章
+                      </span>
+                    </div>
+                    {st.summary && (
+                      <div style={{ fontSize: 12.5, lineHeight: 1.55, color: '#cbd5e1', marginBottom: 8 }}>
+                        {st.summary}
+                      </div>
+                    )}
+                    {st.event_threads && st.event_threads.length > 0 && (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {st.event_threads.map((t, i) => (
+                          <span key={i} className="badge badge-teal">
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="split-pane">
+            <div className="card" style={{ padding: 12 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 8 }}>
+                已导入章节（共 {chapters.length} 章）
+              </div>
+              <div style={{ position: 'relative', marginBottom: 8 }}>
+                <Search
+                  size={13}
+                  style={{ position: 'absolute', left: 9, top: 10, color: 'var(--text-dim)' }}
+                />
+                <input
+                  className="input"
+                  style={{ paddingLeft: 28, fontSize: 12 }}
+                  value={chapterQuery}
+                  onChange={(e) => {
+                    setChapterQuery(e.target.value)
+                    setChapterPage(1)
+                  }}
+                  placeholder="搜索章节标题或编号..."
+                />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 480, overflowY: 'auto' }}>
+                {pagedChapters.map((ch) => (
+                  <div
+                    key={ch.id}
+                    onClick={() => setSelectedId(ch.id)}
+                    className={`project-item ${selected?.id === ch.id ? 'active' : ''}`}
+                  >
+                    <div className="project-item-title">
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {ch.title}
+                      </span>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {ch.indexed && <span className="badge badge-teal">L1</span>}
+                        <span className="badge mono">{ch.word_count}字</span>
+                      </span>
+                    </div>
+                    {ch.summary && (
+                      <div className="project-item-meta" style={{ marginTop: 6, color: '#cbd5e1', lineHeight: 1.45 }}>
+                        {ch.summary}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {totalPages > 1 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, fontSize: 12 }}>
+                  <button
+                    className="btn btn-sm"
+                    disabled={safePage <= 1}
+                    onClick={() => setChapterPage((p) => Math.max(1, p - 1))}
+                  >
+                    上一页
+                  </button>
+                  <span className="muted mono">
+                    {safePage} / {totalPages}
+                  </span>
+                  <button
+                    className="btn btn-sm"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setChapterPage((p) => Math.min(totalPages, p + 1))}
+                  >
+                    下一页
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {selected && (
+              <div className="card">
+                <div className="section-header">
+                  <input
+                    className="input"
+                    style={{ maxWidth: 360, fontWeight: 700 }}
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                  />
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      className="btn btn-teal btn-sm"
+                      onClick={() => handleSummarize(selected.id)}
+                      disabled={summarizingId === selected.id}
+                    >
+                      <Sparkles size={13} /> {summarizingId === selected.id ? '摘要中...' : 'AI 生成摘要'}
+                    </button>
+                    <button className="btn btn-primary btn-sm" onClick={handleSaveChapter} disabled={saving}>
+                      <Save size={13} /> 保存
+                    </button>
+                    <button className="btn btn-danger btn-sm" onClick={() => handleDelete(selected.id)}>
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {(selected.summary || (selected.key_events && selected.key_events.length > 0)) && (
+                  <div className="card-elevated" style={{ marginBottom: 12 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#f59e0b', marginBottom: 6 }}>AI 章节结构化摘要</div>
+                    <div style={{ fontSize: 13, lineHeight: 1.6, marginBottom: 8 }}>{selected.summary}</div>
+                    {selected.key_events && selected.key_events.length > 0 && (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                        {selected.key_events.map((ev, i) => (
+                          <span key={i} className="badge badge-amber">
+                            事件 {i + 1}: {ev}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {selected.characters_mentioned && selected.characters_mentioned.length > 0 && (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {selected.characters_mentioned.map((c, i) => (
+                          <span key={i} className="badge badge-teal">
+                            出场: {c}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* L1 章节事件卡完整字段 */}
+                {(selected.indexed ||
+                  selected.time_span ||
+                  (selected.locations && selected.locations.length > 0) ||
+                  (selected.event_threads && selected.event_threads.length > 0) ||
+                  (selected.character_states && selected.character_states.length > 0) ||
+                  (selected.foreshadowing && selected.foreshadowing.length > 0) ||
+                  (selected.payoffs && selected.payoffs.length > 0)) && (
+                  <div className="card-elevated" style={{ marginBottom: 12 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <span style={{ fontSize: 12, fontWeight: 700, color: '#14b8a6' }}>
+                        L1 章节事件卡
+                      </span>
+                      {selected.indexed && <span className="badge badge-teal">已索引</span>}
+                      {selected.time_span && (
+                        <span className="badge badge-purple mono">时间：{selected.time_span}</span>
+                      )}
+                    </div>
+                    <L1Field label="地点 locations" items={selected.locations} badgeClass="badge" />
+                    <L1Field label="事件线 event_threads" items={selected.event_threads} badgeClass="badge-teal" />
+                    <L1Field
+                      label="人物状态 character_states"
+                      items={selected.character_states}
+                      badgeClass="badge-purple"
+                    />
+                    <L1Field label="埋设伏笔 foreshadowing" items={selected.foreshadowing} badgeClass="badge-amber" />
+                    <L1Field label="回收伏笔 payoffs" items={selected.payoffs} badgeClass="badge-danger" />
+                  </div>
+                )}
+
+                {loadingContent && (
+                  <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
+                    正在按需加载本章完整正文...
+                  </div>
+                )}
+
+                <textarea
+                  className="textarea"
+                  rows={16}
+                  value={editContent}
+                  onChange={(e) => setEditContent(e.target.value)}
+                  placeholder={loadingContent ? '正文加载中...' : '本章正文（按需懒加载）'}
+                />
               </div>
             )}
           </div>
-
-          {selected && (
-            <div className="card">
-              <div className="section-header">
-                <input
-                  className="input"
-                  style={{ maxWidth: 360, fontWeight: 700 }}
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                />
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    className="btn btn-teal btn-sm"
-                    onClick={() => handleSummarize(selected.id)}
-                    disabled={summarizingId === selected.id}
-                  >
-                    <Sparkles size={13} /> {summarizingId === selected.id ? '摘要中...' : 'AI 生成摘要'}
-                  </button>
-                  <button className="btn btn-primary btn-sm" onClick={handleSaveChapter} disabled={saving}>
-                    <Save size={13} /> 保存
-                  </button>
-                  <button className="btn btn-danger btn-sm" onClick={() => handleDelete(selected.id)}>
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-
-              {(selected.summary || (selected.key_events && selected.key_events.length > 0)) && (
-                <div className="card-elevated" style={{ marginBottom: 12 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#f59e0b', marginBottom: 6 }}>AI 章节结构化摘要</div>
-                  <div style={{ fontSize: 13, lineHeight: 1.6, marginBottom: 8 }}>{selected.summary}</div>
-                  {selected.key_events && selected.key_events.length > 0 && (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
-                      {selected.key_events.map((ev, i) => (
-                        <span key={i} className="badge badge-amber">
-                          事件 {i + 1}: {ev}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {selected.characters_mentioned && selected.characters_mentioned.length > 0 && (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {selected.characters_mentioned.map((c, i) => (
-                        <span key={i} className="badge badge-teal">
-                          出场: {c}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <textarea
-                className="textarea"
-                rows={16}
-                value={editContent}
-                onChange={(e) => setEditContent(e.target.value)}
-              />
-            </div>
-          )}
-        </div>
+        </>
       )}
     </div>
   )

@@ -1,15 +1,29 @@
-import React, { useEffect, useState } from 'react'
-import { CheckCircle2, Clapperboard, FileText, Save, ShieldAlert, Sparkles, Trash2, Wand2 } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  BookOpenCheck,
+  CheckCircle2,
+  Clapperboard,
+  FileText,
+  Gauge,
+  RefreshCw,
+  Save,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  Wand2,
+} from 'lucide-react'
 import { api } from '../api'
-import type { Chapter, Episode } from '../types'
+import type { Chapter, Episode, StateLedger } from '../types'
 
 interface Props {
   projectId: string
   chapters: Chapter[]
   episodes: Episode[]
+  ledger: StateLedger
   selectedEpisodeId: string
   onSelectEpisode: (id: string) => void
   onReload: () => Promise<void>
+  onReloadLedger: () => Promise<void>
   onGoStoryboard: (epId: string) => void
   notify: (msg: string, isErr?: boolean) => void
 }
@@ -18,9 +32,11 @@ export const EpisodesTab: React.FC<Props> = ({
   projectId,
   chapters,
   episodes,
+  ledger,
   selectedEpisodeId,
   onSelectEpisode,
   onReload,
+  onReloadLedger,
   onGoStoryboard,
   notify,
 }) => {
@@ -38,6 +54,9 @@ export const EpisodesTab: React.FC<Props> = ({
   const [polishing, setPolishing] = useState(false)
   const [reviewing, setReviewing] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [linting, setLinting] = useState(false)
+  const [syncingLedger, setSyncingLedger] = useState(false)
+  const [savingLedger, setSavingLedger] = useState(false)
 
   useEffect(() => {
     setEpNum(episodes.length + 1)
@@ -137,6 +156,68 @@ export const EpisodesTab: React.FC<Props> = ({
     }
   }
 
+  /** 零成本 Go 规则预检：不消耗任何大模型 Token */
+  const handleLint = async () => {
+    if (!current) return
+    setLinting(true)
+    try {
+      const ep = await api.lintEpisode(projectId, current.id)
+      await onReload()
+      const count = ep.lint_issues?.length || 0
+      notify(
+        count === 0
+          ? `规则秒检通过，预估时长 ${ep.estimated_duration_sec ?? 0} 秒`
+          : `规则秒检完成，共 ${count} 条提醒`,
+        count > 0,
+      )
+    } catch (e) {
+      notify((e as Error).message, true)
+    } finally {
+      setLinting(false)
+    }
+  }
+
+  /** 从当前集自动滚动更新状态账本 */
+  const handleSyncLedger = async () => {
+    if (!current) return
+    setSyncingLedger(true)
+    try {
+      await api.updateLedgerFromEpisode(projectId, current.id)
+      await onReloadLedger()
+      notify(`已根据第 ${current.number} 集滚动更新状态账本`)
+    } catch (e) {
+      notify((e as Error).message, true)
+    } finally {
+      setSyncingLedger(false)
+    }
+  }
+
+  /** 勾选切换伏笔 resolved 状态并落库 */
+  const handleToggleForeshadow = async (itemId: string) => {
+    setSavingLedger(true)
+    try {
+      const next: StateLedger = {
+        ...ledger,
+        open_foreshadowing: (ledger.open_foreshadowing || []).map((f) =>
+          f.id === itemId
+            ? {
+                ...f,
+                resolved: !f.resolved,
+                resolved_at: !f.resolved ? new Date().toISOString() : undefined,
+              }
+            : f,
+        ),
+      }
+      await api.updateLedger(projectId, next)
+      await onReloadLedger()
+      notify('伏笔状态已更新')
+    } catch (e) {
+      notify((e as Error).message, true)
+    } finally {
+      setSavingLedger(false)
+    }
+  }
+
   const handleDelete = async (epId: string) => {
     try {
       await api.deleteEpisode(projectId, epId)
@@ -146,6 +227,14 @@ export const EpisodesTab: React.FC<Props> = ({
       notify((e as Error).message, true)
     }
   }
+
+  const lintIssues = current?.lint_issues || []
+  const estSec = current?.estimated_duration_sec || 0
+  const targetSec = current?.target_duration_sec || 0
+  const overBudget = targetSec > 0 && estSec > targetSec
+  const characterStates = ledger?.character_states || []
+  const foreshadowing = ledger?.open_foreshadowing || []
+  const openCount = useMemo(() => foreshadowing.filter((f) => !f.resolved).length, [foreshadowing])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -285,6 +374,9 @@ export const EpisodesTab: React.FC<Props> = ({
                   onChange={(e) => setTitleEdit(e.target.value)}
                 />
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button className="btn btn-sm" onClick={handleLint} disabled={linting}>
+                    <Gauge size={13} /> {linting ? '规则秒检中...' : '规则秒检'}
+                  </button>
                   <button className="btn btn-teal btn-sm" onClick={handleReview} disabled={reviewing}>
                     <ShieldAlert size={13} /> {reviewing ? 'Kimi 审稿中...' : 'AI 防穿帮审稿'}
                   </button>
@@ -305,6 +397,53 @@ export const EpisodesTab: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
+
+              {/* 规则预检：预估时长徽章 + lint_issues 列表 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className={`badge ${overBudget ? 'badge-danger' : 'badge-teal'}`}>
+                  预估时长 {estSec} 秒 / 目标 {targetSec} 秒
+                </span>
+                {lintIssues.length > 0 ? (
+                  <span className="badge badge-amber">规则预检 {lintIssues.length} 条提醒</span>
+                ) : (
+                  <span className="badge badge-teal">规则预检通过</span>
+                )}
+                {overBudget && (
+                  <span className="muted" style={{ fontSize: 11.5 }}>
+                    超出目标时长 {estSec - targetSec} 秒，建议压缩过场或合并场次
+                  </span>
+                )}
+              </div>
+
+              {lintIssues.length > 0 && (
+                <div className="card-elevated" style={{ borderColor: 'rgba(245,158,11,0.35)' }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: '#fbbf24', marginBottom: 6 }}>
+                    规则预检提醒（零成本本地规则，不消耗 Token）
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {lintIssues.map((issue, idx) => (
+                      <div
+                        key={`${issue.code}-${idx}`}
+                        style={{ fontSize: 12, padding: '8px 10px', borderRadius: 6, background: '#0b0e15' }}
+                      >
+                        <span
+                          className={`badge ${
+                            issue.severity === 'high'
+                              ? 'badge-danger'
+                              : issue.severity === 'medium'
+                              ? 'badge-amber'
+                              : 'badge-teal'
+                          }`}
+                          style={{ marginRight: 8 }}
+                        >
+                          {issue.severity} · {issue.code}
+                        </span>
+                        <span>{issue.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* AI Polish Bar */}
               <div style={{ display: 'flex', gap: 8 }}>
@@ -364,6 +503,140 @@ export const EpisodesTab: React.FC<Props> = ({
           )}
         </div>
       )}
+
+      {/* 滚雪球状态账本（Rolling State Ledger） */}
+      <div className="card">
+        <div className="section-header">
+          <div className="section-title">
+            <BookOpenCheck size={17} color="#2dd4bf" />
+            滚雪球状态账本（跨集连续性记忆）
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="badge badge-purple">已推进至第 {ledger?.last_episode_number ?? 0} 集</span>
+            <span className="badge badge-amber">未回收伏笔 {openCount}</span>
+            <button
+              className="btn btn-teal btn-sm"
+              onClick={handleSyncLedger}
+              disabled={syncingLedger || !current}
+            >
+              <RefreshCw size={13} /> {syncingLedger ? '账本滚动中...' : '从当前集自动更新状态账本'}
+            </button>
+          </div>
+        </div>
+
+        <div className="card-elevated" style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 6 }}>
+            上集结尾衔接摘要（第 {ledger?.last_episode_number ?? 0} 集）
+          </div>
+          {ledger?.last_episode_ending ? (
+            <div style={{ fontSize: 12.5, lineHeight: 1.7 }}>{ledger.last_episode_ending}</div>
+          ) : (
+            <div className="muted" style={{ fontSize: 12 }}>
+              暂无衔接摘要，生成或更新账本后会自动记录上集结尾状态。
+            </div>
+          )}
+        </div>
+
+        <div className="grid-2">
+          {/* 角色状态 */}
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 8 }}>
+              角色当前状态（{characterStates.length}）
+            </div>
+            {characterStates.length === 0 ? (
+              <div className="empty-state" style={{ padding: 16, fontSize: 12 }}>
+                暂无角色状态记录
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {characterStates.map((cs, idx) => (
+                  <div
+                    key={`${cs.name}-${idx}`}
+                    style={{ padding: '8px 10px', borderRadius: 6, background: '#0b0e15', border: '1px solid var(--border)' }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                      <span style={{ fontWeight: 700, fontSize: 12.5 }}>{cs.name}</span>
+                      {cs.location && <span className="badge badge-teal">{cs.location}</span>}
+                      {cs.status && <span className="badge badge-purple">{cs.status}</span>}
+                    </div>
+                    {cs.costume && (
+                      <div className="muted" style={{ fontSize: 11.5 }}>
+                        穿着：{cs.costume}
+                      </div>
+                    )}
+                    {cs.inventory && (
+                      <div className="muted" style={{ fontSize: 11.5 }}>
+                        随身道具：{cs.inventory}
+                      </div>
+                    )}
+                    {cs.relationships && (
+                      <div className="muted" style={{ fontSize: 11.5 }}>
+                        关系：{cs.relationships}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 跨章伏笔清单 */}
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 8 }}>
+              跨章伏笔清单（{foreshadowing.length}，点击勾选标记回收）
+            </div>
+            {foreshadowing.length === 0 ? (
+              <div className="empty-state" style={{ padding: 16, fontSize: 12 }}>
+                暂无跨章伏笔记录
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {foreshadowing.map((f) => (
+                  <label
+                    key={f.id}
+                    style={{
+                      display: 'flex',
+                      gap: 8,
+                      alignItems: 'flex-start',
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      background: '#0b0e15',
+                      border: '1px solid var(--border)',
+                      cursor: savingLedger ? 'not-allowed' : 'pointer',
+                      opacity: savingLedger ? 0.6 : 1,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={!!f.resolved}
+                      disabled={savingLedger}
+                      onChange={() => handleToggleForeshadow(f.id)}
+                      style={{ marginTop: 2 }}
+                    />
+                    <div style={{ flex: 1 }}>
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          textDecoration: f.resolved ? 'line-through' : 'none',
+                          color: f.resolved ? 'var(--text-muted)' : undefined,
+                        }}
+                      >
+                        {f.description}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                        {f.planted_at && <span className="badge badge-amber">埋设于 {f.planted_at}</span>}
+                        <span className={`badge ${f.resolved ? 'badge-teal' : 'badge-danger'}`}>
+                          {f.resolved ? '已回收' : '待回收'}
+                        </span>
+                      </div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

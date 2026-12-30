@@ -6,6 +6,7 @@ import {
   Download,
   FileText,
   Film,
+  Layers,
   Plus,
   Sparkles,
   Trash2,
@@ -20,16 +21,24 @@ import type {
   MediaJob,
   Project,
   Shot,
+  StageBlock,
+  StateLedger,
+  StoryArc,
   StoryBible,
 } from './types'
 import { SettingsModal } from './components/SettingsModal'
 import { NovelTab } from './components/NovelTab'
+import { ArcsTab } from './components/ArcsTab'
 import { BibleTab } from './components/BibleTab'
 import { EpisodesTab } from './components/EpisodesTab'
 import { StoryboardTab } from './components/StoryboardTab'
 import { JobsExportTab } from './components/JobsExportTab'
 
-type TabKey = 'novel' | 'bible' | 'episodes' | 'storyboard' | 'jobs'
+/** 5 步法顶部导航：小说理解 → 大章节大纲 → 小章节剧本 → 设定定妆 → 分镜渲染导出 */
+type TabKey = 'novel' | 'arcs' | 'episodes' | 'bible' | 'storyboard'
+
+/** 第 5 步内部的两个子视图 */
+type Step5SubTab = 'storyboard' | 'jobs'
 
 const emptyBible: StoryBible = {
   project_id: '',
@@ -41,15 +50,28 @@ const emptyBible: StoryBible = {
   timeline: [],
 }
 
+const emptyLedger: StateLedger = {
+  project_id: '',
+  last_episode_number: 0,
+  last_chapter_idx: 0,
+  last_episode_ending: '',
+  character_states: [],
+  open_foreshadowing: [],
+}
+
 export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [activeProjectId, setActiveProjectId] = useState<string>('')
   const [tab, setTab] = useState<TabKey>('novel')
+  const [step5SubTab, setStep5SubTab] = useState<Step5SubTab>('storyboard')
 
   const [chapters, setChapters] = useState<Chapter[]>([])
+  const [stages, setStages] = useState<StageBlock[]>([])
+  const [arcs, setArcs] = useState<StoryArc[]>([])
   const [bible, setBible] = useState<StoryBible>(emptyBible)
   const [episodes, setEpisodes] = useState<Episode[]>([])
+  const [ledger, setLedger] = useState<StateLedger>(emptyLedger)
   const [selectedEpId, setSelectedEpId] = useState<string>('')
   const [shots, setShots] = useState<Shot[]>([])
   const [jobs, setJobs] = useState<MediaJob[]>([])
@@ -77,17 +99,24 @@ export default function App() {
     })
   }, [])
 
+  /** 并行拉取整个项目工作区（章节 meta / 阶段块 / 大章节 / 设定库 / 分集 / 状态账本 / 渲染任务） */
   const loadProjectWorkspace = useCallback(async (pid: string) => {
     if (!pid) return
-    const [chs, b, eps, jbs] = await Promise.all([
-      api.listChapters(pid),
+    const [chs, stg, arcList, b, eps, ldg, jbs] = await Promise.all([
+      api.listChapters(pid, true),
+      api.listStages(pid),
+      api.listArcs(pid),
       api.getBible(pid),
       api.listEpisodes(pid),
+      api.getLedger(pid),
       api.listJobs(pid),
     ])
     setChapters(chs)
+    setStages(stg)
+    setArcs(arcList)
     setBible(b)
     setEpisodes(eps)
+    setLedger(ldg)
     setJobs(jbs)
     setSelectedEpId((prev) => {
       if (prev && eps.some((e) => e.id === prev)) return prev
@@ -103,6 +132,12 @@ export default function App() {
     const list = await api.listShots(pid, epId)
     setShots(list)
   }, [])
+
+  const reloadLedger = useCallback(async () => {
+    if (!activeProjectId) return
+    const ldg = await api.getLedger(activeProjectId)
+    setLedger(ldg)
+  }, [activeProjectId])
 
   useEffect(() => {
     api.getSettings().then(setSettings).catch(() => {})
@@ -139,10 +174,19 @@ export default function App() {
       }
       if (ev.type === 'episode.updated') {
         api.listEpisodes(activeProjectId).then(setEpisodes).catch(() => {})
+        api.getLedger(activeProjectId).then(setLedger).catch(() => {})
         loadProjects().catch(() => {})
       }
       if (ev.type === 'storyboard.updated' && selectedEpId) {
         api.listShots(activeProjectId, selectedEpId).then(setShots).catch(() => {})
+        loadProjects().catch(() => {})
+      }
+      if (ev.type === 'pipeline.progress') {
+        // 流水线推进：同步刷新阶段块、大章节、账本与章节索引 meta
+        api.listChapters(activeProjectId, true).then(setChapters).catch(() => {})
+        api.listStages(activeProjectId).then(setStages).catch(() => {})
+        api.listArcs(activeProjectId).then(setArcs).catch(() => {})
+        api.getLedger(activeProjectId).then(setLedger).catch(() => {})
         loadProjects().catch(() => {})
       }
     })
@@ -207,6 +251,8 @@ export default function App() {
   }
 
   const runningJobsCount = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length
+  const indexedCount = chapters.filter((c) => c.indexed).length
+  const bibleCount = bible.characters.length + bible.locations.length
 
   return (
     <div className="studio-shell">
@@ -346,50 +392,113 @@ export default function App() {
                 className={`tab-btn ${tab === 'novel' ? 'active' : ''}`}
                 onClick={() => setTab('novel')}
               >
-                <BookOpen size={15} /> 1. 小说与拆章
-                <span className="tab-count">{chapters.length}</span>
+                <BookOpen size={15} /> 1. 小说理解与索引
+                <span className="tab-count">
+                  {indexedCount}/{chapters.length}
+                </span>
               </button>
               <button
-                className={`tab-btn ${tab === 'bible' ? 'active' : ''}`}
-                onClick={() => setTab('bible')}
+                className={`tab-btn ${tab === 'arcs' ? 'active' : ''}`}
+                onClick={() => setTab('arcs')}
               >
-                <Users size={15} /> 2. 设定库 Story Bible
-                <span className="tab-count">
-                  {bible.characters.length + bible.locations.length}
-                </span>
+                <Layers size={15} /> 2. 大章节与剧本大纲
+                <span className="tab-count">{arcs.length}</span>
               </button>
               <button
                 className={`tab-btn ${tab === 'episodes' ? 'active' : ''}`}
                 onClick={() => setTab('episodes')}
               >
-                <FileText size={15} /> 3. 分集剧本与审稿
+                <FileText size={15} /> 3. 小章节剧本与账本
                 <span className="tab-count">{episodes.length}</span>
+              </button>
+              <button
+                className={`tab-btn ${tab === 'bible' ? 'active' : ''}`}
+                onClick={() => setTab('bible')}
+              >
+                <Users size={15} /> 4. 镜头人物与美术定妆
+                <span className="tab-count">{bibleCount}</span>
               </button>
               <button
                 className={`tab-btn ${tab === 'storyboard' ? 'active' : ''}`}
                 onClick={() => setTab('storyboard')}
               >
-                <Clapperboard size={15} /> 4. 分镜看板
+                <Clapperboard size={15} /> 5. 分镜设计与渲染导出
                 <span className="tab-count">{shots.length}</span>
               </button>
-              <button
-                className={`tab-btn ${tab === 'jobs' ? 'active' : ''}`}
-                onClick={() => setTab('jobs')}
-              >
-                <Download size={15} /> 5. 渲染队列 & 导出
-                <span className="tab-count">
-                  {runningJobsCount > 0 ? `${runningJobsCount} 运行中` : jobs.length}
-                </span>
-              </button>
             </nav>
+
+            {tab === 'storyboard' && (
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 8,
+                  alignItems: 'center',
+                  padding: '10px 18px 0',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <button
+                  className={`btn btn-sm ${step5SubTab === 'storyboard' ? 'btn-teal' : ''}`}
+                  onClick={() => setStep5SubTab('storyboard')}
+                >
+                  <Clapperboard size={13} /> 分镜看板 Storyboard
+                </button>
+                <button
+                  className={`btn btn-sm ${step5SubTab === 'jobs' ? 'btn-teal' : ''}`}
+                  onClick={() => setStep5SubTab('jobs')}
+                >
+                  <Download size={13} /> 异步渲染队列 &amp; 5格式导出
+                </button>
+                {runningJobsCount > 0 && (
+                  <span className="badge badge-amber">{runningJobsCount} 个任务运行中</span>
+                )}
+                {runningJobsCount === 0 && jobs.length > 0 && (
+                  <span className="badge badge-teal">队列空闲 · 共 {jobs.length} 个任务</span>
+                )}
+              </div>
+            )}
 
             <section className="workspace-body">
               {tab === 'novel' && (
                 <NovelTab
                   projectId={activeProject.id}
                   chapters={chapters}
+                  stages={stages}
                   onReload={reloadAll}
                   onGoBible={() => setTab('bible')}
+                  onGoArcs={() => setTab('arcs')}
+                  notify={notify}
+                />
+              )}
+              {tab === 'arcs' && (
+                <ArcsTab
+                  projectId={activeProject.id}
+                  chapters={chapters}
+                  stages={stages}
+                  arcs={arcs}
+                  onReload={reloadAll}
+                  onGeneratedEpisode={(epId) => {
+                    setSelectedEpId(epId)
+                    setTab('episodes')
+                  }}
+                  notify={notify}
+                />
+              )}
+              {tab === 'episodes' && (
+                <EpisodesTab
+                  projectId={activeProject.id}
+                  chapters={chapters}
+                  episodes={episodes}
+                  ledger={ledger}
+                  selectedEpisodeId={selectedEpId}
+                  onSelectEpisode={setSelectedEpId}
+                  onReload={reloadAll}
+                  onReloadLedger={reloadLedger}
+                  onGoStoryboard={(epId) => {
+                    setSelectedEpId(epId)
+                    setStep5SubTab('storyboard')
+                    setTab('storyboard')
+                  }}
                   notify={notify}
                 />
               )}
@@ -401,22 +510,7 @@ export default function App() {
                   notify={notify}
                 />
               )}
-              {tab === 'episodes' && (
-                <EpisodesTab
-                  projectId={activeProject.id}
-                  chapters={chapters}
-                  episodes={episodes}
-                  selectedEpisodeId={selectedEpId}
-                  onSelectEpisode={setSelectedEpId}
-                  onReload={reloadAll}
-                  onGoStoryboard={(epId) => {
-                    setSelectedEpId(epId)
-                    setTab('storyboard')
-                  }}
-                  notify={notify}
-                />
-              )}
-              {tab === 'storyboard' && (
+              {tab === 'storyboard' && step5SubTab === 'storyboard' && (
                 <StoryboardTab
                   projectId={activeProject.id}
                   episodes={episodes}
@@ -428,7 +522,7 @@ export default function App() {
                   notify={notify}
                 />
               )}
-              {tab === 'jobs' && (
+              {tab === 'storyboard' && step5SubTab === 'jobs' && (
                 <JobsExportTab
                   projectId={activeProject.id}
                   episodes={episodes}
@@ -445,7 +539,7 @@ export default function App() {
               <Film size={40} color="#f59e0b" style={{ marginBottom: 12 }} />
               <h2 style={{ margin: '0 0 10px' }}>NovelFilm 全链路小说改编影视工作台</h2>
               <p className="muted" style={{ fontSize: 13.5, lineHeight: 1.7, marginBottom: 22 }}>
-                已内置对接 SuperCoding 国产大模型网关（Kimi-K3.1-Pro / GLM-5.3-Flash / DeepSeek-V4.1-Flash / 生图），支持小说拆章 → Story Bible 防穿帮设定库 → 分集剧本与一致性审稿 → 分镜看板与运镜 Prompt → 异步多模态渲染队列 → 多格式专业导出。
+                已内置对接 SuperCoding 国产大模型网关（Kimi-K3.1-Pro / GLM-5.3-Flash / DeepSeek-V4.1-Flash / 生图），支持小说拆章 → 大章节大纲 → 小章节剧本与状态账本 → Story Bible 防穿帮设定库 → 分镜看板与运镜 Prompt → 异步多模态渲染队列 → 多格式专业导出。
               </p>
               <div style={{ display: 'flex', gap: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
                 <button className="btn btn-primary" onClick={handleCreateSample} disabled={creatingSample}>
