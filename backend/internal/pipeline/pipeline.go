@@ -247,46 +247,14 @@ func (s *Service) ImportChapters(projectID, rawText string, autoSplit bool, maxC
 	return saved, nil
 }
 
-// SummarizeChapter uses FastModel to generate summary, key events, and mentioned characters.
+// SummarizeChapter uses FastModel to produce the L1 structured event card (summary, threads, foreshadowing).
 func (s *Service) SummarizeChapter(ctx context.Context, projectID, chapterID string) (domain.Chapter, error) {
-	ch, err := s.store.GetChapter(projectID, chapterID)
+	ch, err := s.IndexSingleChapter(ctx, projectID, chapterID)
 	if err != nil {
 		return domain.Chapter{}, err
 	}
-	settings := s.store.GetSettings()
-	model := firstNonEmpty(settings.Routing.FastModel, settings.Routing.BibleModel, "deepseek-v4.1-flash")
-
-	s.emit("pipeline.progress", projectID, fmt.Sprintf("正在使用 %s 生成章节摘要：%s", model, ch.Title), map[string]any{
-		"stage":      "summarize_chapter",
-		"chapter_id": chapterID,
-	})
-
-	var out struct {
-		Summary             string   `json:"summary"`
-		KeyEvents           []string `json:"key_events"`
-		CharactersMentioned []string `json:"characters_mentioned"`
-	}
-	prompt := fmt.Sprintf("请阅读以下小说章节，提炼影视改编所需的结构化摘要。\n\n章节标题：%s\n正文：\n%s\n\n请仅返回 JSON：\n{\n  \"summary\": \"100-180字剧情梗概\",\n  \"key_events\": [\"关键情节点1\", \"关键情节点2\"],\n  \"characters_mentioned\": [\"出场人物1\", \"出场人物2\"]\n}", ch.Title, truncateRunes(ch.Content, 8000))
-
-	_, err = s.llm.ChatJSON(ctx, settings, llm.ChatOptions{
-		Model:       model,
-		Temperature: 0.2,
-		MaxTokens:   1500,
-		JSONMode:    true,
-		Messages: []llm.Message{
-			{Role: "system", Content: "你是资深影视策划与文学责编，擅长将小说章节提炼为高信息密度的结构化剧情要点。请严格输出合法 JSON。"},
-			{Role: "user", Content: prompt},
-		},
-	}, &out)
-	if err != nil {
-		return domain.Chapter{}, fmt.Errorf("生成章节摘要失败: %w", err)
-	}
-
-	ch.Summary = strings.TrimSpace(out.Summary)
-	ch.KeyEvents = nonNilStrings(out.KeyEvents)
-	ch.CharactersMentioned = nonNilStrings(out.CharactersMentioned)
-	ch.UpdatedAt = time.Now().UTC()
-	return s.store.UpsertChapter(projectID, ch)
+	_, _ = s.store.RefreshProjectStats(projectID)
+	return ch, nil
 }
 
 // ExtractStoryBible extracts worldview, characters, locations, props, and timeline from chapters
@@ -317,6 +285,26 @@ func (s *Service) ExtractStoryBible(ctx context.Context, projectID string, chapt
 	})
 
 	sourceBundle := buildChapterBundle(chapters, 18000)
+	// Cost optimization: when many chapters already have L1 index cards, feed L2 + L1 cards instead of raw novel text!
+	indexedCards := make([]domain.Chapter, 0, len(chapters))
+	for _, ch := range chapters {
+		if ch.Indexed && strings.TrimSpace(ch.Summary) != "" {
+			indexedCards = append(indexedCards, ch)
+		}
+	}
+	if len(indexedCards) >= 6 {
+		var sb strings.Builder
+		if stages, sErr := s.store.ListStages(projectID); sErr == nil && len(stages) > 0 {
+			sb.WriteString("【L2 阶段鸟瞰摘要】\n")
+			for _, stg := range stages {
+				fmt.Fprintf(&sb, "- 第%d~%d章 %s：%s\n", stg.StartChapterIdx, stg.EndChapterIdx, stg.Title, stg.Summary)
+			}
+			sb.WriteByte('\n')
+		}
+		sb.WriteString("【L1 章节事件卡】\n")
+		sb.WriteString(truncateRunes(formatL1CardsForPrompt(indexedCards), 16000))
+		sourceBundle = sb.String()
+	}
 	userPrompt := fmt.Sprintf(`请从以下小说章节中抽取完整的影视改编《Story Bible（设定与防穿帮库）》。
 
 项目名称：%s
@@ -704,6 +692,7 @@ func (s *Service) GenerateEpisode(ctx context.Context, projectID string, req Gen
 		CreatedAt:        time.Now().UTC(),
 		UpdatedAt:        time.Now().UTC(),
 	}
+	ep.LintIssues, ep.EstimatedDurationSec = LintEpisodeScript(ep)
 	saved, err := s.store.UpsertEpisode(projectID, ep)
 	if err != nil {
 		return domain.Episode{}, err

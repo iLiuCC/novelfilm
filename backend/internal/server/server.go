@@ -88,12 +88,29 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/projects/{id}", s.handleUpdateProject)
 	s.mux.HandleFunc("DELETE /api/projects/{id}", s.handleDeleteProject)
 
-	// Chapters
+	// Chapters & L1/L2 Pyramid Index
 	s.mux.HandleFunc("GET /api/projects/{id}/chapters", s.handleListChapters)
+	s.mux.HandleFunc("GET /api/projects/{id}/chapters/{chapterId}", s.handleGetChapter)
 	s.mux.HandleFunc("POST /api/projects/{id}/chapters/import", s.handleImportChapters)
+	s.mux.HandleFunc("POST /api/projects/{id}/chapters/batch-index", s.handleBatchIndexChapters)
 	s.mux.HandleFunc("PUT /api/projects/{id}/chapters/{chapterId}", s.handleUpdateChapter)
 	s.mux.HandleFunc("DELETE /api/projects/{id}/chapters/{chapterId}", s.handleDeleteChapter)
 	s.mux.HandleFunc("POST /api/projects/{id}/chapters/{chapterId}/summarize", s.handleSummarizeChapter)
+	s.mux.HandleFunc("GET /api/projects/{id}/stages", s.handleListStages)
+	s.mux.HandleFunc("POST /api/projects/{id}/stages/build", s.handleBuildStages)
+
+	// Step 2: Cross-Chapter Mega-Arcs & Episode Beat Sheets
+	s.mux.HandleFunc("GET /api/projects/{id}/arcs", s.handleListArcs)
+	s.mux.HandleFunc("POST /api/projects/{id}/arcs/plan", s.handlePlanArcs)
+	s.mux.HandleFunc("PUT /api/projects/{id}/arcs/{arcId}", s.handleUpdateArc)
+	s.mux.HandleFunc("DELETE /api/projects/{id}/arcs/{arcId}", s.handleDeleteArc)
+	s.mux.HandleFunc("POST /api/projects/{id}/arcs/{arcId}/beats/{beatId}/generate-episode", s.handleGenerateEpisodeFromBeat)
+
+	// Step 3: Rolling State Ledger & Script Linter
+	s.mux.HandleFunc("GET /api/projects/{id}/ledger", s.handleGetLedger)
+	s.mux.HandleFunc("PUT /api/projects/{id}/ledger", s.handleUpdateLedger)
+	s.mux.HandleFunc("POST /api/projects/{id}/episodes/{epId}/update-ledger", s.handleUpdateLedgerFromEpisode)
+	s.mux.HandleFunc("POST /api/projects/{id}/episodes/{epId}/lint", s.handleLintEpisode)
 
 	// Story Bible
 	s.mux.HandleFunc("GET /api/projects/{id}/bible", s.handleGetBible)
@@ -273,12 +290,178 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 /* ==================== Chapters ==================== */
 
 func (s *Server) handleListChapters(w http.ResponseWriter, r *http.Request) {
-	list, err := s.store.ListChapters(r.PathValue("id"))
+	pid := r.PathValue("id")
+	if r.URL.Query().Get("meta_only") == "1" || r.URL.Query().Get("meta_only") == "true" {
+		list, err := s.store.ListChaptersMeta(pid)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"chapters": list})
+		return
+	}
+	list, err := s.store.ListChapters(pid)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"chapters": list})
+}
+
+func (s *Server) handleGetChapter(w http.ResponseWriter, r *http.Request) {
+	ch, err := s.store.GetChapter(r.PathValue("id"), r.PathValue("chapterId"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ch)
+}
+
+func (s *Server) handleBatchIndexChapters(w http.ResponseWriter, r *http.Request) {
+	var req pipeline.BatchIndexRequest
+	_ = decodeJSON(r, &req)
+	res, err := s.pipe.BatchIndexChapters(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListStages(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListStages(r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stages": list})
+}
+
+func (s *Server) handleBuildStages(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BlockSize int `json:"block_size"`
+	}
+	_ = decodeJSON(r, &req)
+	list, err := s.pipe.BuildStageBlocks(r.Context(), r.PathValue("id"), req.BlockSize)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stages": list})
+}
+
+func (s *Server) handleListArcs(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListArcs(r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"arcs": list})
+}
+
+func (s *Server) handlePlanArcs(w http.ResponseWriter, r *http.Request) {
+	var req pipeline.PlanArcsRequest
+	_ = decodeJSON(r, &req)
+	list, err := s.pipe.PlanStoryArcs(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"arcs": list})
+}
+
+func (s *Server) handleUpdateArc(w http.ResponseWriter, r *http.Request) {
+	pid := r.PathValue("id")
+	var in domain.StoryArc
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	in.ID = r.PathValue("arcId")
+	in.ProjectID = pid
+	chapters, _ := s.store.ListChaptersMeta(pid)
+	in.ValidationIssues = pipeline.ValidateArc(in, chapters)
+	saved, err := s.store.UpsertArc(pid, in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	_, _ = s.store.RefreshProjectStats(pid)
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleDeleteArc(w http.ResponseWriter, r *http.Request) {
+	pid := r.PathValue("id")
+	if err := s.store.DeleteArc(pid, r.PathValue("arcId")); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	_, _ = s.store.RefreshProjectStats(pid)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleGenerateEpisodeFromBeat(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ExtraInstruction string `json:"extra_instruction"`
+	}
+	_ = decodeJSON(r, &req)
+	ep, err := s.pipe.GenerateEpisodeFromBeat(r.Context(), r.PathValue("id"), r.PathValue("arcId"), r.PathValue("beatId"), req.ExtraInstruction)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, ep)
+}
+
+func (s *Server) handleGetLedger(w http.ResponseWriter, r *http.Request) {
+	ledger, err := s.store.GetLedger(r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ledger)
+}
+
+func (s *Server) handleUpdateLedger(w http.ResponseWriter, r *http.Request) {
+	pid := r.PathValue("id")
+	var in domain.StateLedger
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	saved, err := s.store.SaveLedger(pid, in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleUpdateLedgerFromEpisode(w http.ResponseWriter, r *http.Request) {
+	ledger, err := s.pipe.UpdateLedgerFromEpisode(r.Context(), r.PathValue("id"), r.PathValue("epId"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ledger)
+}
+
+func (s *Server) handleLintEpisode(w http.ResponseWriter, r *http.Request) {
+	pid := r.PathValue("id")
+	ep, err := s.store.GetEpisode(pid, r.PathValue("epId"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	issues, estSec := pipeline.LintEpisodeScript(ep)
+	ep.LintIssues = issues
+	ep.EstimatedDurationSec = estSec
+	saved, err := s.store.UpsertEpisode(pid, ep)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleImportChapters(w http.ResponseWriter, r *http.Request) {

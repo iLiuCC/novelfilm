@@ -938,14 +938,14 @@ func TestPersistedJSONIsValid(t *testing.T) {
 		t.Fatalf("SaveChapters: %v", err)
 	}
 
-	path := filepath.Join(s.DataDir(), "projects", p.ID, "chapters.json")
+	path := filepath.Join(s.DataDir(), "projects", p.ID, "chapters_index.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read chapters.json: %v", err)
+		t.Fatalf("read chapters_index.json: %v", err)
 	}
 	var decoded []domain.Chapter
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("chapters.json is not valid JSON: %v", err)
+		t.Fatalf("chapters_index.json is not valid JSON: %v", err)
 	}
 	if len(decoded) != 1 {
 		t.Errorf("decoded %d chapters, want 1", len(decoded))

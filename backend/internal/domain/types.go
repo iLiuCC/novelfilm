@@ -114,16 +114,19 @@ type Project struct {
 	VisualStyle    string    `json:"visual_style,omitempty"`
 	AspectRatio    string    `json:"aspect_ratio,omitempty"` // 16:9 | 9:16 | 2.39:1
 	Synopsis       string    `json:"synopsis,omitempty"`
-	ChapterCount   int       `json:"chapter_count"`
-	CharacterCount int       `json:"character_count"`
-	LocationCount  int       `json:"location_count"`
-	EpisodeCount   int       `json:"episode_count"`
-	ShotCount      int       `json:"shot_count"`
+	ChapterCount        int       `json:"chapter_count"`
+	IndexedChapterCount int       `json:"indexed_chapter_count,omitempty"`
+	ArcCount            int       `json:"arc_count,omitempty"`
+	CharacterCount      int       `json:"character_count"`
+	LocationCount       int       `json:"location_count"`
+	EpisodeCount        int       `json:"episode_count"`
+	ShotCount           int       `json:"shot_count"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
-// Chapter is a single segmented chapter imported from source novel text.
+// Chapter is a single segmented chapter imported from source novel text,
+// enriched with L1 pyramid summary & cross-chapter event thread metadata.
 type Chapter struct {
 	ID                  string    `json:"id"`
 	ProjectID           string    `json:"project_id"`
@@ -134,8 +137,117 @@ type Chapter struct {
 	Summary             string    `json:"summary,omitempty"`
 	KeyEvents           []string  `json:"key_events,omitempty"`
 	CharactersMentioned []string  `json:"characters_mentioned,omitempty"`
+	TimeSpan            string    `json:"time_span,omitempty"`
+	Locations           []string  `json:"locations,omitempty"`
+	CharacterStates     []string  `json:"character_states,omitempty"`
+	EventThreads        []string  `json:"event_threads,omitempty"`
+	Foreshadowing       []string  `json:"foreshadowing,omitempty"`
+	Payoffs             []string  `json:"payoffs,omitempty"`
+	Indexed             bool      `json:"indexed,omitempty"`
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+// StageBlock is an L2 macro overview card aggregating 15~20 L1 chapters.
+type StageBlock struct {
+	ID              string    `json:"id"`
+	Order           int       `json:"order"`
+	StartChapterIdx int       `json:"start_chapter_idx"`
+	EndChapterIdx   int       `json:"end_chapter_idx"`
+	ChapterIDs      []string  `json:"chapter_ids"`
+	Title           string    `json:"title"`
+	Summary         string    `json:"summary"`
+	MajorEvents     []string  `json:"major_events"`
+	EventThreads    []string  `json:"event_threads"`
+	KeyCharacters   []string  `json:"key_characters"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// ArcChapterRole classifies how a source chapter contributes to an episode beat.
+type ArcChapterRole struct {
+	ChapterID    string `json:"chapter_id"`
+	ChapterIndex int    `json:"chapter_index"`
+	ChapterTitle string `json:"chapter_title"`
+	Role         string `json:"role"` // core (核心必拍) | compress (压缩带过) | skip (删减)
+}
+
+// ArcBeat is a single episode outline inside a larger StoryArc.
+type ArcBeat struct {
+	ID                string           `json:"id"`
+	EpisodeNumber     int              `json:"episode_number"`
+	Title             string           `json:"title"`
+	TargetDurationSec int              `json:"target_duration_sec"`
+	ChapterRoles      []ArcChapterRole `json:"chapter_roles"`
+	Hook              string           `json:"hook"`
+	CoreConflict      string           `json:"core_conflict"`
+	Cliffhanger       string           `json:"cliffhanger"`
+	TimeMarker        string           `json:"time_marker,omitempty"`
+	Summary           string           `json:"summary"`
+	LinkedEpisodeID   string           `json:"linked_episode_id,omitempty"`
+}
+
+// ArcValidationIssue reports a deterministic Go logic/timeline check finding on a StoryArc.
+type ArcValidationIssue struct {
+	Severity string `json:"severity"` // high | medium | low
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+}
+
+// StoryArc represents a macro plot arc (mega-event) that can span dozens or 100+ chapters.
+type StoryArc struct {
+	ID               string               `json:"id"`
+	ProjectID        string               `json:"project_id"`
+	Order            int                  `json:"order"`
+	Title            string               `json:"title"`
+	SubTitle         string               `json:"sub_title,omitempty"`
+	StartChapterIdx  int                  `json:"start_chapter_idx"`
+	EndChapterIdx    int                  `json:"end_chapter_idx"`
+	ChapterIDs       []string             `json:"chapter_ids"`
+	EventThreads     []string             `json:"event_threads"`
+	CoreCharacters   []string             `json:"core_characters"`
+	Summary          string               `json:"summary"`
+	CausalChain      []string             `json:"causal_chain"`
+	Beats            []ArcBeat            `json:"beats"`
+	ValidationIssues []ArcValidationIssue `json:"validation_issues,omitempty"`
+	Status           string               `json:"status"` // draft | locked
+	UpdatedAt        time.Time            `json:"updated_at"`
+}
+
+// CharacterLedgerState tracks a character's live state as the adaptation progresses across arcs.
+type CharacterLedgerState struct {
+	Name          string `json:"name"`
+	Location      string `json:"location,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Costume       string `json:"costume,omitempty"`
+	Relationships string `json:"relationships,omitempty"`
+	Inventory     string `json:"inventory,omitempty"`
+}
+
+// ForeshadowItem tracks a planted plot hook across dozens of chapters until resolved.
+type ForeshadowItem struct {
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	PlantedAt   string `json:"planted_at,omitempty"`
+	Resolved    bool   `json:"resolved"`
+	ResolvedAt  string `json:"resolved_at,omitempty"`
+}
+
+// StateLedger is the O(1) rolling continuity memory passed into Step 3 episode generation.
+type StateLedger struct {
+	ProjectID         string                 `json:"project_id"`
+	LastEpisodeNumber int                    `json:"last_episode_number"`
+	LastChapterIdx    int                    `json:"last_chapter_idx"`
+	LastEpisodeEnding string                 `json:"last_episode_ending,omitempty"`
+	CharacterStates   []CharacterLedgerState `json:"character_states"`
+	OpenForeshadowing []ForeshadowItem       `json:"open_foreshadowing"`
+	UpdatedAt         time.Time              `json:"updated_at"`
+}
+
+// ScriptLintIssue is a zero-cost deterministic lint warning produced by ScriptLinter.
+type ScriptLintIssue struct {
+	Severity string `json:"severity"` // high | medium | low
+	Code     string `json:"code"`
+	Message  string `json:"message"`
 }
 
 // TimelineEvent records a chronological story beat for continuity checking.
@@ -231,20 +343,24 @@ type ConsistencyIssue struct {
 
 // Episode represents an adapted TV/short-drama episode script.
 type Episode struct {
-	ID               string             `json:"id"`
-	ProjectID        string             `json:"project_id"`
-	Number           int                `json:"number"`
-	Title            string             `json:"title"`
-	SourceChapterIDs []string           `json:"source_chapter_ids,omitempty"`
-	Logline          string             `json:"logline,omitempty"`
-	TargetDuration   int                `json:"target_duration_sec,omitempty"`
-	ScriptMarkdown   string             `json:"script_markdown"`
-	Scenes           []ScriptScene      `json:"scenes,omitempty"`
-	ReviewNotes      []ConsistencyIssue `json:"review_notes,omitempty"`
-	ReviewSummary    string             `json:"review_summary,omitempty"`
-	Status           string             `json:"status"` // draft | reviewed | approved
-	CreatedAt        time.Time          `json:"created_at"`
-	UpdatedAt        time.Time          `json:"updated_at"`
+	ID                   string             `json:"id"`
+	ProjectID            string             `json:"project_id"`
+	ArcID                string             `json:"arc_id,omitempty"`
+	BeatID               string             `json:"beat_id,omitempty"`
+	Number               int                `json:"number"`
+	Title                string             `json:"title"`
+	SourceChapterIDs     []string           `json:"source_chapter_ids,omitempty"`
+	Logline              string             `json:"logline,omitempty"`
+	TargetDuration       int                `json:"target_duration_sec,omitempty"`
+	EstimatedDurationSec int                `json:"estimated_duration_sec,omitempty"`
+	ScriptMarkdown       string             `json:"script_markdown"`
+	Scenes               []ScriptScene      `json:"scenes,omitempty"`
+	LintIssues           []ScriptLintIssue  `json:"lint_issues,omitempty"`
+	ReviewNotes          []ConsistencyIssue `json:"review_notes,omitempty"`
+	ReviewSummary        string             `json:"review_summary,omitempty"`
+	Status               string             `json:"status"` // draft | reviewed | approved
+	CreatedAt            time.Time          `json:"created_at"`
+	UpdatedAt            time.Time          `json:"updated_at"`
 }
 
 // MediaKind identifies the type of generated multimedia asset.

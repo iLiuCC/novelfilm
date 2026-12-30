@@ -41,6 +41,8 @@ export interface Project {
   aspect_ratio?: string
   synopsis?: string
   chapter_count: number
+  indexed_chapter_count?: number
+  arc_count?: number
   character_count: number
   location_count: number
   episode_count: number
@@ -59,8 +61,108 @@ export interface Chapter {
   summary?: string
   key_events?: string[]
   characters_mentioned?: string[]
+  time_span?: string
+  locations?: string[]
+  character_states?: string[]
+  event_threads?: string[]
+  foreshadowing?: string[]
+  payoffs?: string[]
+  indexed?: boolean
   created_at?: string
   updated_at?: string
+}
+
+export interface StageBlock {
+  id: string
+  order: number
+  start_chapter_idx: number
+  end_chapter_idx: number
+  chapter_ids: string[]
+  title: string
+  summary: string
+  major_events: string[]
+  event_threads: string[]
+  key_characters: string[]
+  updated_at?: string
+}
+
+export interface ArcChapterRole {
+  chapter_id: string
+  chapter_index: number
+  chapter_title: string
+  role: 'core' | 'compress' | 'skip' | string
+}
+
+export interface ArcBeat {
+  id: string
+  episode_number: number
+  title: string
+  target_duration_sec: number
+  chapter_roles: ArcChapterRole[]
+  hook: string
+  core_conflict: string
+  cliffhanger: string
+  time_marker?: string
+  summary: string
+  linked_episode_id?: string
+}
+
+export interface ArcValidationIssue {
+  severity: 'high' | 'medium' | 'low' | string
+  code: string
+  message: string
+}
+
+export interface StoryArc {
+  id: string
+  project_id: string
+  order: number
+  title: string
+  sub_title?: string
+  start_chapter_idx: number
+  end_chapter_idx: number
+  chapter_ids: string[]
+  event_threads: string[]
+  core_characters: string[]
+  summary: string
+  causal_chain: string[]
+  beats: ArcBeat[]
+  validation_issues?: ArcValidationIssue[]
+  status: 'draft' | 'locked' | string
+  updated_at?: string
+}
+
+export interface CharacterLedgerState {
+  name: string
+  location?: string
+  status?: string
+  costume?: string
+  relationships?: string
+  inventory?: string
+}
+
+export interface ForeshadowItem {
+  id: string
+  description: string
+  planted_at?: string
+  resolved: boolean
+  resolved_at?: string
+}
+
+export interface StateLedger {
+  project_id: string
+  last_episode_number: number
+  last_chapter_idx: number
+  last_episode_ending?: string
+  character_states: CharacterLedgerState[]
+  open_foreshadowing: ForeshadowItem[]
+  updated_at?: string
+}
+
+export interface ScriptLintIssue {
+  severity: 'high' | 'medium' | 'low' | string
+  code: string
+  message: string
 }
 
 export interface TimelineEvent {
@@ -149,13 +251,17 @@ export interface ConsistencyIssue {
 export interface Episode {
   id: string
   project_id: string
+  arc_id?: string
+  beat_id?: string
   number: number
   title: string
   source_chapter_ids?: string[]
   logline?: string
   target_duration_sec?: number
+  estimated_duration_sec?: number
   script_markdown: string
   scenes?: ScriptScene[]
+  lint_issues?: ScriptLintIssue[]
   review_notes?: ConsistencyIssue[]
   review_summary?: string
   status: 'draft' | 'reviewed' | 'approved' | string

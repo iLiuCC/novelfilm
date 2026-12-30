@@ -468,7 +468,17 @@ func (s *FileStore) RefreshProjectStats(projectID string) (domain.Project, error
 		return domain.Project{}, err
 	}
 
-	chapters, err := s.readChaptersLocked(projectID)
+	chapters, err := s.readChaptersMetaLocked(projectID)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	indexedCount := 0
+	for _, ch := range chapters {
+		if ch.Indexed || strings.TrimSpace(ch.Summary) != "" {
+			indexedCount++
+		}
+	}
+	arcs, err := s.readArcsLocked(projectID)
 	if err != nil {
 		return domain.Project{}, err
 	}
@@ -486,6 +496,8 @@ func (s *FileStore) RefreshProjectStats(projectID string) (domain.Project, error
 	}
 
 	p.ChapterCount = len(chapters)
+	p.IndexedChapterCount = indexedCount
+	p.ArcCount = len(arcs)
 	p.CharacterCount = len(bible.Characters)
 	p.LocationCount = len(bible.Locations)
 	p.EpisodeCount = len(episodes)
@@ -499,20 +511,41 @@ func (s *FileStore) RefreshProjectStats(projectID string) (domain.Project, error
 }
 
 // ---------------------------------------------------------------------------
-// Chapters
+// Chapters (Per-chapter .txt body files + lightweight chapters_index.json)
 // ---------------------------------------------------------------------------
 
-func (s *FileStore) readChaptersLocked(projectID string) ([]domain.Chapter, error) {
-	path, err := s.projectFile(projectID, "chapters.json")
+func (s *FileStore) chapterBodyPath(projectID, chapterID string) (string, error) {
+	if err := safeSegment(chapterID); err != nil {
+		return "", err
+	}
+	dir, err := s.projectDir(projectID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "chapters", chapterID+".txt"), nil
+}
+
+func (s *FileStore) readChaptersMetaLocked(projectID string) ([]domain.Chapter, error) {
+	indexPath, err := s.projectFile(projectID, "chapters_index.json")
 	if err != nil {
 		return nil, err
 	}
 	var chapters []domain.Chapter
-	if err := readJSON(path, &chapters); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return []domain.Chapter{}, nil
+	if err := readJSON(indexPath, &chapters); err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			return nil, err
 		}
-		return nil, err
+		// Transparent fallback to legacy monolithic chapters.json
+		legacyPath, lErr := s.projectFile(projectID, "chapters.json")
+		if lErr != nil {
+			return nil, lErr
+		}
+		if err2 := readJSON(legacyPath, &chapters); err2 != nil {
+			if errors.Is(err2, ErrNotFound) {
+				return []domain.Chapter{}, nil
+			}
+			return nil, err2
+		}
 	}
 	if chapters == nil {
 		chapters = []domain.Chapter{}
@@ -526,22 +559,93 @@ func (s *FileStore) readChaptersLocked(projectID string) ([]domain.Chapter, erro
 	return chapters, nil
 }
 
-// ListChapters returns the chapters of a project ordered by Index ascending.
+func (s *FileStore) readChapterBodyLocked(projectID, chapterID, fallback string) string {
+	bodyPath, err := s.chapterBodyPath(projectID, chapterID)
+	if err != nil {
+		return fallback
+	}
+	raw, err := os.ReadFile(bodyPath)
+	if err != nil {
+		return fallback
+	}
+	return string(raw)
+}
+
+func (s *FileStore) writeChaptersSplitLocked(projectID string, chapters []domain.Chapter) error {
+	dir, err := s.projectDir(projectID)
+	if err != nil {
+		return err
+	}
+	chDir := filepath.Join(dir, "chapters")
+	if err := os.MkdirAll(chDir, 0o755); err != nil {
+		return err
+	}
+
+	metaList := make([]domain.Chapter, 0, len(chapters))
+	for _, ch := range chapters {
+		if bodyPath, pErr := s.chapterBodyPath(projectID, ch.ID); pErr == nil {
+			if err := writeFileAtomic(bodyPath, []byte(ch.Content)); err != nil {
+				return err
+			}
+		}
+		meta := ch
+		meta.Content = ""
+		metaList = append(metaList, meta)
+	}
+
+	indexPath, err := s.projectFile(projectID, "chapters_index.json")
+	if err != nil {
+		return err
+	}
+	if err := s.writeJSON(indexPath, metaList); err != nil {
+		return err
+	}
+	// Clean up legacy monolithic file once migrated.
+	if legacyPath, err := s.projectFile(projectID, "chapters.json"); err == nil {
+		_ = os.Remove(legacyPath)
+	}
+	return nil
+}
+
+// ListChaptersMeta returns lightweight chapter metadata & L1 cards without reading full chapter texts.
+func (s *FileStore) ListChaptersMeta(projectID string) ([]domain.Chapter, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	list, err := s.readChaptersMetaLocked(projectID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Chapter, len(list))
+	for i, ch := range list {
+		ch.Content = ""
+		out[i] = ch
+	}
+	return out, nil
+}
+
+// ListChapters returns the chapters of a project ordered by Index ascending (with Content hydrated).
 func (s *FileStore) ListChapters(projectID string) ([]domain.Chapter, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.readChaptersLocked(projectID)
+	list, err := s.readChaptersMetaLocked(projectID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i].Content = s.readChapterBodyLocked(projectID, list[i].ID, list[i].Content)
+	}
+	return list, nil
 }
 
-// SaveChapters replaces the full chapter list of a project.
+// SaveChapters replaces the full chapter list of a project, writing each chapter's body independently.
 func (s *FileStore) SaveChapters(projectID string, chapters []domain.Chapter) ([]domain.Chapter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	path, err := s.projectFile(projectID, "chapters.json")
-	if err != nil {
-		return nil, err
+	if dir, err := s.projectDir(projectID); err == nil {
+		_ = os.RemoveAll(filepath.Join(dir, "chapters"))
 	}
+
 	now := time.Now().UTC()
 	out := make([]domain.Chapter, 0, len(chapters))
 	for i, ch := range chapters {
@@ -564,39 +668,36 @@ func (s *FileStore) SaveChapters(projectID string, chapters []domain.Chapter) ([
 		}
 		return out[i].Index < out[j].Index
 	})
-	if err := s.writeJSON(path, out); err != nil {
+	if err := s.writeChaptersSplitLocked(projectID, out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// GetChapter loads a single chapter of a project.
+// GetChapter loads a single chapter (including its independent .txt content) of a project.
 func (s *FileStore) GetChapter(projectID, chapterID string) (domain.Chapter, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	chapters, err := s.readChaptersLocked(projectID)
+	chapters, err := s.readChaptersMetaLocked(projectID)
 	if err != nil {
 		return domain.Chapter{}, err
 	}
 	for _, ch := range chapters {
 		if ch.ID == chapterID {
+			ch.Content = s.readChapterBodyLocked(projectID, ch.ID, ch.Content)
 			return ch, nil
 		}
 	}
 	return domain.Chapter{}, ErrNotFound
 }
 
-// UpsertChapter inserts or updates a single chapter and returns the stored copy.
+// UpsertChapter inserts or updates a single chapter and persists its body file + index atomically.
 func (s *FileStore) UpsertChapter(projectID string, ch domain.Chapter) (domain.Chapter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	path, err := s.projectFile(projectID, "chapters.json")
-	if err != nil {
-		return domain.Chapter{}, err
-	}
-	chapters, err := s.readChaptersLocked(projectID)
+	chapters, err := s.readChaptersMetaLocked(projectID)
 	if err != nil {
 		return domain.Chapter{}, err
 	}
@@ -610,11 +711,15 @@ func (s *FileStore) UpsertChapter(projectID string, ch domain.Chapter) (domain.C
 		ch.Index = len(chapters) + 1
 	}
 
+	// Preserve existing content if caller only updated L1 metadata with empty Content.
 	replaced := false
 	for i := range chapters {
 		if chapters[i].ID == ch.ID {
 			if ch.CreatedAt.IsZero() {
 				ch.CreatedAt = chapters[i].CreatedAt
+			}
+			if ch.Content == "" {
+				ch.Content = s.readChapterBodyLocked(projectID, ch.ID, chapters[i].Content)
 			}
 			chapters[i] = ch
 			replaced = true
@@ -640,22 +745,52 @@ func (s *FileStore) UpsertChapter(projectID string, ch domain.Chapter) (domain.C
 		}
 		return chapters[i].Index < chapters[j].Index
 	})
-	if err := s.writeJSON(path, chapters); err != nil {
+
+	// Write only this chapter's .txt body + lightweight chapters_index.json (fast even for 1200 chapters!)
+	dir, err := s.projectDir(projectID)
+	if err != nil {
 		return domain.Chapter{}, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "chapters"), 0o755); err != nil {
+		return domain.Chapter{}, err
+	}
+	if bodyPath, pErr := s.chapterBodyPath(projectID, ch.ID); pErr == nil {
+		if err := writeFileAtomic(bodyPath, []byte(ch.Content)); err != nil {
+			return domain.Chapter{}, err
+		}
+	}
+
+	// Migrate any legacy chapters that still hold inline content into .txt files once.
+	metaList := make([]domain.Chapter, 0, len(chapters))
+	for _, item := range chapters {
+		if item.ID != ch.ID && item.Content != "" {
+			if bp, pErr := s.chapterBodyPath(projectID, item.ID); pErr == nil {
+				_ = writeFileAtomic(bp, []byte(item.Content))
+			}
+		}
+		m := item
+		m.Content = ""
+		metaList = append(metaList, m)
+	}
+	indexPath, err := s.projectFile(projectID, "chapters_index.json")
+	if err != nil {
+		return domain.Chapter{}, err
+	}
+	if err := s.writeJSON(indexPath, metaList); err != nil {
+		return domain.Chapter{}, err
+	}
+	if legacyPath, err := s.projectFile(projectID, "chapters.json"); err == nil {
+		_ = os.Remove(legacyPath)
 	}
 	return ch, nil
 }
 
-// DeleteChapter removes a chapter from a project.
+// DeleteChapter removes a chapter and its body file from a project.
 func (s *FileStore) DeleteChapter(projectID, chapterID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	path, err := s.projectFile(projectID, "chapters.json")
-	if err != nil {
-		return err
-	}
-	chapters, err := s.readChaptersLocked(projectID)
+	chapters, err := s.readChaptersMetaLocked(projectID)
 	if err != nil {
 		return err
 	}
@@ -666,12 +801,256 @@ func (s *FileStore) DeleteChapter(projectID, chapterID string) error {
 			found = true
 			continue
 		}
+		ch.Content = ""
 		out = append(out, ch)
 	}
 	if !found {
 		return ErrNotFound
 	}
+	if bodyPath, pErr := s.chapterBodyPath(projectID, chapterID); pErr == nil {
+		_ = os.Remove(bodyPath)
+	}
+	indexPath, err := s.projectFile(projectID, "chapters_index.json")
+	if err != nil {
+		return err
+	}
+	return s.writeJSON(indexPath, out)
+}
+
+// ---------------------------------------------------------------------------
+// L2 Stage Blocks, Step 2 StoryArcs, and Step 3 Rolling State Ledger
+// ---------------------------------------------------------------------------
+
+// ListStages returns persisted L2 stage overview blocks ordered by Order ascending.
+func (s *FileStore) ListStages(projectID string) ([]domain.StageBlock, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	path, err := s.projectFile(projectID, "stages.json")
+	if err != nil {
+		return nil, err
+	}
+	var list []domain.StageBlock
+	if err := readJSON(path, &list); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return []domain.StageBlock{}, nil
+		}
+		return nil, err
+	}
+	if list == nil {
+		return []domain.StageBlock{}, nil
+	}
+	return list, nil
+}
+
+// SaveStages replaces L2 stage blocks for a project.
+func (s *FileStore) SaveStages(projectID string, stages []domain.StageBlock) ([]domain.StageBlock, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.projectFile(projectID, "stages.json")
+	if err != nil {
+		return nil, err
+	}
+	if stages == nil {
+		stages = []domain.StageBlock{}
+	}
+	if err := s.writeJSON(path, stages); err != nil {
+		return nil, err
+	}
+	return stages, nil
+}
+
+func (s *FileStore) readArcsLocked(projectID string) ([]domain.StoryArc, error) {
+	path, err := s.projectFile(projectID, "arcs.json")
+	if err != nil {
+		return nil, err
+	}
+	var list []domain.StoryArc
+	if err := readJSON(path, &list); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return []domain.StoryArc{}, nil
+		}
+		return nil, err
+	}
+	if list == nil {
+		list = []domain.StoryArc{}
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].Order == list[j].Order {
+			return list[i].StartChapterIdx < list[j].StartChapterIdx
+		}
+		return list[i].Order < list[j].Order
+	})
+	return list, nil
+}
+
+// ListArcs returns Step 2 macro story arcs ordered by Order ascending.
+func (s *FileStore) ListArcs(projectID string) ([]domain.StoryArc, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.readArcsLocked(projectID)
+}
+
+// SaveArcs replaces all story arcs of a project.
+func (s *FileStore) SaveArcs(projectID string, arcs []domain.StoryArc) ([]domain.StoryArc, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.projectFile(projectID, "arcs.json")
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]domain.StoryArc, 0, len(arcs))
+	for i, a := range arcs {
+		if strings.TrimSpace(a.ID) == "" {
+			a.ID = NewID("arc")
+		}
+		a.ProjectID = projectID
+		if a.Order <= 0 {
+			a.Order = i + 1
+		}
+		if a.Status == "" {
+			a.Status = "draft"
+		}
+		if a.ChapterIDs == nil {
+			a.ChapterIDs = []string{}
+		}
+		if a.EventThreads == nil {
+			a.EventThreads = []string{}
+		}
+		if a.CoreCharacters == nil {
+			a.CoreCharacters = []string{}
+		}
+		if a.CausalChain == nil {
+			a.CausalChain = []string{}
+		}
+		if a.Beats == nil {
+			a.Beats = []domain.ArcBeat{}
+		}
+		a.UpdatedAt = now
+		out = append(out, a)
+	}
+	if err := s.writeJSON(path, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpsertArc inserts or updates a single StoryArc.
+func (s *FileStore) UpsertArc(projectID string, arc domain.StoryArc) (domain.StoryArc, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.projectFile(projectID, "arcs.json")
+	if err != nil {
+		return domain.StoryArc{}, err
+	}
+	list, err := s.readArcsLocked(projectID)
+	if err != nil {
+		return domain.StoryArc{}, err
+	}
+	if strings.TrimSpace(arc.ID) == "" {
+		arc.ID = NewID("arc")
+	}
+	arc.ProjectID = projectID
+	if arc.Order <= 0 {
+		arc.Order = len(list) + 1
+	}
+	if arc.Status == "" {
+		arc.Status = "draft"
+	}
+	arc.UpdatedAt = time.Now().UTC()
+	replaced := false
+	for i := range list {
+		if list[i].ID == arc.ID {
+			list[i] = arc
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		list = append(list, arc)
+	}
+	if err := s.writeJSON(path, list); err != nil {
+		return domain.StoryArc{}, err
+	}
+	return arc, nil
+}
+
+// DeleteArc removes a StoryArc by ID.
+func (s *FileStore) DeleteArc(projectID, arcID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.projectFile(projectID, "arcs.json")
+	if err != nil {
+		return err
+	}
+	list, err := s.readArcsLocked(projectID)
+	if err != nil {
+		return err
+	}
+	out := make([]domain.StoryArc, 0, len(list))
+	found := false
+	for _, a := range list {
+		if a.ID == arcID {
+			found = true
+			continue
+		}
+		out = append(out, a)
+	}
+	if !found {
+		return ErrNotFound
+	}
 	return s.writeJSON(path, out)
+}
+
+// GetLedger returns the project's rolling continuity StateLedger.
+func (s *FileStore) GetLedger(projectID string) (domain.StateLedger, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	path, err := s.projectFile(projectID, "ledger.json")
+	if err != nil {
+		return domain.StateLedger{}, err
+	}
+	var ledger domain.StateLedger
+	if err := readJSON(path, &ledger); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return domain.StateLedger{
+				ProjectID:         projectID,
+				CharacterStates:   []domain.CharacterLedgerState{},
+				OpenForeshadowing: []domain.ForeshadowItem{},
+			}, nil
+		}
+		return domain.StateLedger{}, err
+	}
+	ledger.ProjectID = projectID
+	if ledger.CharacterStates == nil {
+		ledger.CharacterStates = []domain.CharacterLedgerState{}
+	}
+	if ledger.OpenForeshadowing == nil {
+		ledger.OpenForeshadowing = []domain.ForeshadowItem{}
+	}
+	return ledger, nil
+}
+
+// SaveLedger persists the rolling continuity StateLedger.
+func (s *FileStore) SaveLedger(projectID string, ledger domain.StateLedger) (domain.StateLedger, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.projectFile(projectID, "ledger.json")
+	if err != nil {
+		return domain.StateLedger{}, err
+	}
+	ledger.ProjectID = projectID
+	if ledger.CharacterStates == nil {
+		ledger.CharacterStates = []domain.CharacterLedgerState{}
+	}
+	if ledger.OpenForeshadowing == nil {
+		ledger.OpenForeshadowing = []domain.ForeshadowItem{}
+	}
+	ledger.UpdatedAt = time.Now().UTC()
+	if err := s.writeJSON(path, ledger); err != nil {
+		return domain.StateLedger{}, err
+	}
+	return ledger, nil
 }
 
 // ---------------------------------------------------------------------------

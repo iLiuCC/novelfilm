@@ -6,6 +6,9 @@ import type {
   MediaKind,
   Project,
   Shot,
+  StageBlock,
+  StateLedger,
+  StoryArc,
   StoryBible,
   StudioEvent,
 } from './types'
@@ -57,9 +60,14 @@ export const api = {
   deleteProject: (id: string) =>
     req<{ deleted: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
 
-  // Chapters
-  listChapters: async (pid: string) =>
-    (await req<{ chapters: Chapter[] }>(`/api/projects/${pid}/chapters`)).chapters || [],
+  // Chapters & L1/L2 Pyramid
+  listChapters: async (pid: string, metaOnly = true) =>
+    (
+      await req<{ chapters: Chapter[] }>(
+        `/api/projects/${pid}/chapters${metaOnly ? '?meta_only=1' : ''}`,
+      )
+    ).chapters || [],
+  getChapter: (pid: string, cid: string) => req<Chapter>(`/api/projects/${pid}/chapters/${cid}`),
   importChapters: async (pid: string, rawText: string, autoSplit = true, maxChars = 3500) =>
     (
       await req<{ chapters: Chapter[] }>(`/api/projects/${pid}/chapters/import`, {
@@ -71,6 +79,14 @@ export const api = {
         }),
       })
     ).chapters || [],
+  batchIndexChapters: (
+    pid: string,
+    payload: { start_index: number; end_index: number; only_unindexed: boolean; concurrency?: number },
+  ) =>
+    req<{ total_targeted: number; indexed_now: number; skipped: number; failed: number }>(
+      `/api/projects/${pid}/chapters/batch-index`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
   updateChapter: (pid: string, ch: Chapter) =>
     req<Chapter>(`/api/projects/${pid}/chapters/${ch.id}`, {
       method: 'PUT',
@@ -80,6 +96,63 @@ export const api = {
     req<{ deleted: boolean }>(`/api/projects/${pid}/chapters/${cid}`, { method: 'DELETE' }),
   summarizeChapter: (pid: string, cid: string) =>
     req<Chapter>(`/api/projects/${pid}/chapters/${cid}/summarize`, { method: 'POST' }),
+  listStages: async (pid: string) =>
+    (await req<{ stages: StageBlock[] }>(`/api/projects/${pid}/stages`)).stages || [],
+  buildStages: async (pid: string, blockSize = 15) =>
+    (
+      await req<{ stages: StageBlock[] }>(`/api/projects/${pid}/stages/build`, {
+        method: 'POST',
+        body: JSON.stringify({ block_size: blockSize }),
+      })
+    ).stages || [],
+
+  // Step 2: Cross-Chapter Mega-Arcs
+  listArcs: async (pid: string) =>
+    (await req<{ arcs: StoryArc[] }>(`/api/projects/${pid}/arcs`)).arcs || [],
+  planArcs: async (
+    pid: string,
+    payload: {
+      start_index: number
+      end_index: number
+      target_duration_sec?: number
+      extra_instruction?: string
+    },
+  ) =>
+    (
+      await req<{ arcs: StoryArc[] }>(`/api/projects/${pid}/arcs/plan`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    ).arcs || [],
+  updateArc: (pid: string, arc: StoryArc) =>
+    req<StoryArc>(`/api/projects/${pid}/arcs/${arc.id}`, {
+      method: 'PUT',
+      body: JSON.stringify(arc),
+    }),
+  deleteArc: (pid: string, arcId: string) =>
+    req<{ deleted: boolean }>(`/api/projects/${pid}/arcs/${arcId}`, { method: 'DELETE' }),
+  generateEpisodeFromBeat: (
+    pid: string,
+    arcId: string,
+    beatId: string,
+    extraInstruction = '',
+  ) =>
+    req<Episode>(`/api/projects/${pid}/arcs/${arcId}/beats/${beatId}/generate-episode`, {
+      method: 'POST',
+      body: JSON.stringify({ extra_instruction: extraInstruction }),
+    }),
+
+  // Step 3: Rolling State Ledger & Script Linter
+  getLedger: (pid: string) => req<StateLedger>(`/api/projects/${pid}/ledger`),
+  updateLedger: (pid: string, ledger: StateLedger) =>
+    req<StateLedger>(`/api/projects/${pid}/ledger`, {
+      method: 'PUT',
+      body: JSON.stringify(ledger),
+    }),
+  updateLedgerFromEpisode: (pid: string, epId: string) =>
+    req<StateLedger>(`/api/projects/${pid}/episodes/${epId}/update-ledger`, { method: 'POST' }),
+  lintEpisode: (pid: string, epId: string) =>
+    req<Episode>(`/api/projects/${pid}/episodes/${epId}/lint`, { method: 'POST' }),
 
   // Story Bible
   getBible: (pid: string) => req<StoryBible>(`/api/projects/${pid}/bible`),
